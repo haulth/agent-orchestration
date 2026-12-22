@@ -7,6 +7,7 @@ Evaluate each work package through four gates, in order. Each gate yields a deci
 ## Gate 1: Delegation & Brief Mode
 - **Inputs:** goal, scope, risk, ambiguity, dependencies, where the needed context lives.
 - **Output:** `do-it-yourself` or `delegate` + **Brief Mode** (`tight` | `guided` | `exploratory`).
+- **Default is one agent.** Delegate for one of: the subtask would flood your context with material you will not need again; independent parts can run in parallel; a clean-context or different-family check is wanted; a specialized capability.
 - **Questions to answer:**
   - Is briefing cheaper than doing the work?
   - Is there a real gain from parallelism, context protection, epistemic independence, or cognitive specialization?

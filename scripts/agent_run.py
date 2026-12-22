@@ -641,6 +641,12 @@ def cmd_run(a):
     return 3 if meta["violations"] else 0
 
 
+def _is_independent(task_type):
+    models = ao.load_models()
+    name = ao.canonical_task(task_type, models) if task_type else None
+    return bool((models.get("tasks") or {}).get(name, {}).get("independent"))
+
+
 def cmd_batch(a):
     guard_depth(a.allow_spawn)
     plan_path = Path(a.plan).resolve()
@@ -681,7 +687,13 @@ def cmd_batch(a):
             d["_depends_on"] = list(p.get("depends_on") or [])
             # Auto-wire upstream completed result.json & deliverables into downstream context_file mounts
             cfiles = list(d.get("context_file") or [])
-            for dep_name in d["_depends_on"]:
+            # An independent reviewer starts with a clean context: it gets declared artifacts (diff, spec,
+            # criteria), not the builder's result.json with its reasoning and self-assessment.
+            if _is_independent(d.get("task_type")):
+                wire_deps = []
+            else:
+                wire_deps = d["_depends_on"]
+            for dep_name in wire_deps:
                 dep_m = meta_by_name.get(dep_name)
                 if dep_m and dep_m.get("run_dir"):
                     res_json = Path(dep_m["run_dir"]) / "result.json"

@@ -2,6 +2,13 @@
 
 Pick the lightest shape that fits the job. Combine two shapes when a job has distinct phases (for example **Explorer fan-out → Builder + Reviewer**), and connect them through the **Shared Blackboard** (`--context-file` or `.orch/` artifacts) so downstream agents read upstream discoveries first-hand without lossy manager translation.
 
+## Split by context, not by job title
+Ask what each part needs to know. Parts that need the same files, decisions and history belong to one agent, even if
+they are "different jobs" (design, code, tests of one feature). Role-by-role pipelines (planner → implementer → tester
+→ reviewer) lose context at every handoff and spend more on coordination than on work. Good seams: independent research
+paths, components behind a frozen interface, and verification that can be done from the artifact alone. Extra agents
+add intelligence (research, review, advice); writes stay single-threaded.
+
 ## 0. Solo (default)
 - **Use when:** delegation fails the economic gate (the brief costs as much as doing the work, or the task takes <3 tool calls).
 - **Structure:** the manager does the work directly.
@@ -18,13 +25,14 @@ Pick the lightest shape that fits the job. Combine two shapes when a job has dis
 - **Use when:** any non-trivial code, math, or document change matters.
 - **Structure:**
   - One builder owns all writes in the target scope.
-  - One reviewer with a clean context checks the diff and reads the builder's `handoff_notes` / artifact directly (`--context-file`), returning findings ranked by severity.
+  - One reviewer with a **clean context** gets the diff, the success criteria and the tools to check (`--context-file`), not the builder's reasoning, `result.json` or self-assessment. It returns findings ranked by severity; the manager, who has the full context, drops out-of-scope ones.
+  - Against "early victory": require the full relevant test suite and at least one negative case before the reviewer may report a pass.
   - The builder (resumed via `--resume` or `SendMessage`) or the manager applies one targeted revision.
 - **Model:** use a different **model family** for the reviewer (`route.py --task-type review --builder <vendor>`). A clean context plus a different model family catches blind spots the builder's family rationalizes away.
 
 ## 3. Smart friend / Peer consult (advisory escalation)
 - **Use when:** one hard judgment sits inside otherwise routine work (an algorithm choice, a tricky statistical check, an API contract).
-- **Structure:** send a compact `exploratory` brief + relevant `--context-file` to a frontier model from another family (`gpt-6-astra`, `gemini-4-hydrogen-high`, `claude-opus-5-5-high` / `opus`). The friend advises and challenges premises; it never writes production files.
+- **Structure:** share the fullest context you can (native fork if possible, else the key files via `--context-file`) and ask a broad question, so the stronger model decides what matters. Send it to a frontier model from another family (`gpt-6-astra`, `gemini-4-hydrogen-high`, `claude-opus-5-5-high` / `opus`). The friend advises and challenges premises; it never writes production files.
 
 ## 4. Competing hypotheses (scientific debugging)
 - **Use when:** root-cause debugging where the cause is unclear and anchoring on the first plausible theory is the main danger.
@@ -42,7 +50,8 @@ Pick the lightest shape that fits the job. Combine two shapes when a job has dis
      - For truly parallel writers: give each worker an isolated git worktree (`isolation: "worktree"` in Claude, `--worktree` in Codex, or `Workspace: "branch"|"share"` in Antigravity `invoke_subagent`).
   3. The manager integrates, runs the full test suite, and reviews the integration seams.
 
-## 6. Interactive Peer Mesh (native multi-agent messaging, when supported)
+## 6. Interactive Peer Mesh (rare; native multi-agent messaging)
+- **Prefer the manager shape** (split, execute, synthesize). Unstructured peer swarms mostly add noise.
 - **Use when:** 2–3 specialists (e.g., Frontend + Backend, or Theorist + Empirical Tester) need rapid back-and-forth alignment on a live interface without routing every sentence through the manager.
 - **How:**
   - On Antigravity: spawn subagents via `invoke_subagent` and let them exchange targeted messages with `send_message` (or coordinate via shared artifacts).

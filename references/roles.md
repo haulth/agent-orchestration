@@ -22,6 +22,8 @@ Guidelines:
 
 ## Catalog
 
+These are lenses to put in a brief, **not a list of agents to spawn**. One worker usually carries several (a Builder is also its own Tester).
+
 | Role | Mandate | Examine (floor, pick 4–6) | Adjacent owners (flag, don't duplicate) |
 |---|---|---|---|
 | **Scout** | Find facts and map territory fast | Where it is defined or used; authoritative source; versions; what is absent; exact file:line or URL; surprising couplings | Writing fixes (pass leads in `handoff_notes`) |
@@ -40,7 +42,7 @@ Guidelines:
 | **Editor** (documents, reports) | Make it accurate, rigorous, and clear for its audience | Claims match evidence; numbers and units; terminology consistency; structure (conclusion first); audience fit | Altering empirical findings |
 
 ## Pairing rules
-- **Builder + Reviewer:** the reviewer takes Reviewer, Domain expert, Security reviewer, or Tester—never Builder. Pass the builder's artifact/diff directly via `--context-file` so the reviewer sees full fidelity.
+- **Builder + Reviewer:** the reviewer takes Reviewer, Domain expert, Security reviewer, or Tester—never Builder. Pass the artifact/diff and the success criteria via `--context-file`; withhold the builder's reasoning and self-assessment.
 - **Scout / Explorer fan-out:** scouts take Scout or Researcher with disjoint primary territories, but are encouraged to flag cross-cutting discoveries in `open_questions`.
 - **Huddle:** panelists take distinct lenses (e.g. Architect + Red team + Domain expert) and aim for **dialectical synthesis (Option C)** when options conflict.
 - **Competing hypotheses:** each investigator is a Researcher bound to test one hypothesis AND falsify the others with empirical probes.
