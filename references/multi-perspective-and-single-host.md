@@ -38,7 +38,7 @@ Every sub-agent proposing an approach or root cause MUST include:
 
 ## 2. Single-Host & Same-Model Playbook (When Only 1 Agent or 1 Model Exists)
 
-You **DO NOT** need multiple model families to get genuine epistemic independence. Even when **every sub-agent runs on the exact same 1 model** (e.g., `Model="inherit"` or `gemini-4-argon-high` on Antigravity, `claude-opus-5-5` on Claude, or `gpt-6-astra` on Codex), two mechanisms eliminate confirmation bias and overconfidence:
+You **DO NOT** need multiple model families to get genuine epistemic independence. Even when **every sub-agent runs on the exact same 1 model** (e.g., `Model="inherit"` or `gemini-4-hydrogen-high` on Antigravity, `claude-opus-5-5` on Claude, or `gpt-6-astra` on Codex), two mechanisms eliminate confirmation bias and overconfidence:
 1. **Clean KV-Cache per Sub-Agent:** Each sub-agent starts in a fresh session with 0 tokens of the Lead Agent's prior reasoning.
 2. **Zero-Prior Brief + Orthogonal Expert Lenses:** Because $P(y \mid \text{SystemPrompt}_{\text{Lens}}, \text{ZeroPriorBrief})$ shifts across opposing objective functions (`First-Principles Architect` vs. `Adversarial Red-Team Falsifier` vs. `Pragmatic Simplicity Minimalist` vs. `Runtime Engineer`), the same model searches different parts of the codebase and actively falsifies weak assumptions.
 
@@ -78,10 +78,10 @@ Antigravity has two superpowers for single-host diversity:
    - For parallel prototype spikes that write files, isolate each sub-agent with `Workspace="branch"` or `Workspace="share"`.
 2. **Intra-Host Cross-Family Models via `agy` CLI:**
    - Even without `codex` or `claude` installed, `agy` hosts **3 distinct model families**:
-     - Google family: `gemini-4-argon-high`, `gemini-4-argon-medium`, `gemini-3.8-flash-high`
+     - Google family: `gemini-4-hydrogen-high`, `gemini-4-hydrogen-medium`, `gemini-3.8-flash-high`
      - Anthropic family: `claude-opus-5-5-high`, `claude-sonnet-5-5-high`
      - Open-weights family: `gpt-oss-120b-medium`
-   - When `route.py --task-type review --builder agy --manager agy --single-host` runs, it automatically switches the reviewer to a **different model family inside `agy`** (e.g. builder on `gemini-4-argon-high` → reviewer on `claude-opus-5-5-high`)!
+   - When `route.py --task-type review --builder agy --manager agy --single-host` runs, it automatically switches the reviewer to a **different model family inside `agy`** (e.g. builder on `gemini-4-hydrogen-high` → reviewer on `claude-opus-5-5-high`)!
 
 ### Case B: Only Claude Code (`claude`) is Available
 - Spawn 2–4 parallel `Agent(subagent_type="Explore"|"general-purpose", model="opus"|"sonnet", prompt="<Zero-Prior Brief + Expert Lens>")` calls in a single assistant turn.

@@ -1,6 +1,6 @@
 # Self-update & Dynamic Model Selection
 
-Agents evolve rapidly: new models (`claude-opus-5-5`, `nghi/claude-opus-5[1m]`, `gpt-6.1-sol`, `gemini-4-argon-high`), new CLI flags (`--bare`, `--worktree`, `--search`), new MCPs, and new skills. This skill discovers them at **zero token cost** and automatically selects the best live discovered model for each tier without waiting for manual edits to `assets/models.json`.
+Agents evolve rapidly: new models (`claude-opus-5-5`, `nghi/claude-opus-5[1m]`, `gpt-6.1-sol`, `gemini-4-hydrogen-high`), new CLI flags (`--bare`, `--worktree`, `--search`), new MCPs, and new skills. This skill discovers them at **zero token cost** and automatically selects the best live discovered model for each tier without waiting for manual edits to `assets/models.json`.
 
 ## Where things live
 | What | Where | Owner |
@@ -15,7 +15,7 @@ Agents evolve rapidly: new models (`claude-opus-5-5`, `nghi/claude-opus-5[1m]`, 
 1. **Zero-token live probing (`python <skill>/scripts/discover.py`):**
    - **Codex CLI (`codex`):** Scans `~/.codex/.codex-global-state.json` (recent models and `seen-model-upgrade-list` like `gpt-6-astra`, `gpt-6.1-sol`, `gpt-5.6-sol`, `gpt-5.6-terra`), `~/.codex/models_cache.json`, `~/.codex/skills/.system/openai-docs/references/latest-model.md`, and `~/.codex/config.toml`.
    - **Claude Code CLI (`claude`):** Scans `~/.claude/settings.json` (`ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, etc.), `~/.claude/cache/gateway-models.json` (`nghi/claude-opus-5[1m]`, `nghi/claude-sonnet-5[1m]`), and `~/.claude/cache/model-catalog/*-ccd.json` (`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-fable-5-1`, `claude-haiku-5-5`).
-   - **Antigravity CLI (`agy`):** Runs `agy models` (`gemini-4-argon-{low,medium,high}`, `gemini-3.8-flash-*`, `claude-opus-5-5-*`, `claude-sonnet-5-5-*`).
+   - **Antigravity CLI (`agy`):** Runs `agy models` (`gemini-4-hydrogen-{low,medium,high}`, `gemini-3.8-flash-*`, `claude-opus-5-5-*`, `claude-sonnet-5-5-*`).
 2. **Dynamic Scoring & Tier Selection (`ao_common.dynamic_tier_config`):**
    - Whenever `route.py` or `agent_run.py --tier <T>` runs, it reads the live discovered models for that agent from `capabilities.json`, scores them by capability family, version number, and context window (e.g. `[1m]`), and picks the optimal live model for `fast`, `standard`, `frontier`, or `frontier_max` (`source: live_discovered`).
    - `assets/models.json` serves only as the fallback baseline if `discover.py` has never been run on the machine.

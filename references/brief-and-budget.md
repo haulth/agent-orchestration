@@ -12,6 +12,31 @@ Over-specifying an exploratory problem is just as harmful as under-specifying a 
 | **2. `guided`** (default) | Feature implementation, focused analysis, code review, docs | Balanced. Gives a clear **Role lens**, **Intent**, **Definition of Done**, **Known context**, **Scope**, and **Finish line**. |
 | **3. `exploratory`** | Root-cause debugging, open-ended research, architecture design, critiques | Unleash intelligence. State **Questions to answer / Hypotheses**, **Known facts**, and **Safety boundaries**. Do NOT lock the worker into a rigid step list or narrow file tunnel; explicitly invite **Premise Challenge**. |
 
+## Context that actually reaches the worker (read this before writing any brief)
+
+Measured on real runs (one real project, Nov 2026, 26 runs): briefs were long (3–7k chars) yet workers falsified 10+
+"facts" in them, because the manager wrote claims about the code from memory. Wrong context is worse than missing
+context: the worker spends its budget disproving it. So:
+
+1. **Paste the user's request verbatim** (one quote) when the worker's judgment depends on what the user actually asked.
+2. **Split context into two lists.** *Verified* (each item has `file:line`, a command and its output, or a number you
+   measured) and *Believed, verify first* (your hypotheses). Never mix them. A belief stated as fact steers the
+   worker wrong.
+3. **Point, don't paraphrase.** Large or exact material (diffs, plans, logs, prior findings) goes in a file passed with
+   `--context-file`; the brief says why it matters in one line.
+4. **Name the files and line ranges to start from**, and say how deep to go. "Review the training code" makes a worker
+   read whole trees: that is how agy reviews reached 300k–960k tokens and five runs hit the 40-minute kill.
+5. **Say what decision the answer feeds**, so the worker knows which findings matter and when to stop.
+
+`agent_run.py` helps, deterministically and at zero tokens:
+- **Runner context block** appended to every brief: project root, branch and HEAD, uncommitted files, the project rule
+  files that exist (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, ...; a Codex worker does not read `CLAUDE.md` by itself),
+  each attached artifact with its size, a reminder that unanchored claims are beliefs, and a **time box** ("killed after
+  N min, a killed run returns nothing; return `partial` by ~70%"). Turn it off with `--no-auto-context`.
+- **Brief lint** (`brief_warnings` in `meta.json`, printed before launch): missing Intent / Done / Scope, paths named in
+  the brief that do not exist, context bullets with no anchor, briefs over ~9k chars. A missing `--context-file` is an
+  error, not a warning.
+
 ## Premise Challenge & Emergent Discovery (all modes)
 Workers are never blind order-takers:
 - **Right to challenge premises:** If evidence contradicts an assumption in your brief, or shows that solving the literal request would miss the real root cause, the worker MUST report that in `assumptions_challenged` (and may pull `stopped` / andon if continuing would waste budget or break things).
@@ -59,10 +84,12 @@ When in doubt: <which way to lean>
 - <checkable criterion 1>
 - <checkable criterion 2>
 
-## Known context & Upstream artifacts
-- <established facts, with paths or file:line>
-- <already ruled out: ...>
-- <upstream artifacts to read directly: ...>
+## Context
+- User asked (verbatim, if it matters): "<...>"
+- Verified: <fact> (`path:line` | `command -> output` | measured number)
+- Believed, verify first: <hypothesis the worker should test, not trust>
+- Ruled out: <what was tried, with evidence>
+- Start from: <files and line ranges>; upstream artifacts: <paths passed with --context-file and why each matters>
 
 ## Latitude & Premise Challenge
 <Assumptions the worker is invited to test or challenge, and decisions it may make on its own. If a premise in this brief is contradicted by code or data, record it in `assumptions_challenged` and adjust your investigation.>
@@ -98,8 +125,10 @@ Return the result envelope (`status`, `summary`, `deliverables`, `evidence`, `ri
 3. What did the manager fail to ask that actually governs this problem?
 
 ## Known Facts & Ruled-Out Leads
-- <facts and measurements so far>
-- <what was already tried or ruled out>
+- Verified: <facts with file:line, command output or measurements>
+- Believed, verify first: <your current hypotheses; the worker should try to break them>
+- Ruled out: <what was already tried, with evidence>
+- Start from: <files / line ranges>; the answer feeds this decision: <...>
 
 ## Exploration Freedom & Boundaries
 - You have full read-only freedom to follow evidence across the codebase/sources wherever the trail leads.

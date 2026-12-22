@@ -24,7 +24,7 @@ Pick the lightest shape that fits the job. Combine two shapes when a job has dis
 
 ## 3. Smart friend / Peer consult (advisory escalation)
 - **Use when:** one hard judgment sits inside otherwise routine work (an algorithm choice, a tricky statistical check, an API contract).
-- **Structure:** send a compact `exploratory` brief + relevant `--context-file` to a frontier model from another family (`gpt-6-astra`, `gemini-4-argon-high`, `claude-opus-5-5-high` / `opus`). The friend advises and challenges premises; it never writes production files.
+- **Structure:** send a compact `exploratory` brief + relevant `--context-file` to a frontier model from another family (`gpt-6-astra`, `gemini-4-hydrogen-high`, `claude-opus-5-5-high` / `opus`). The friend advises and challenges premises; it never writes production files.
 
 ## 4. Competing hypotheses (scientific debugging)
 - **Use when:** root-cause debugging where the cause is unclear and anchoring on the first plausible theory is the main danger.

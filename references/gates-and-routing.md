@@ -32,7 +32,7 @@ Evaluate each work package through four gates, in order. Each gate yields a deci
 ### Cognitive Strengths & Epistemic Independence
 1. **Match model family to cognitive need:**
    - **OpenAI (`codex`: `gpt-5.6-luna`, `gpt-5.6-sol`, `gpt-6-astra`):** surgical logic, deep debugging, methodological/statistical auditing, and multi-file refactoring.
-   - **Google (`agy`: `gemini-3.8-flash-*`, `gemini-4-argon-{low,medium,high}`):** broad-context synthesis, fast codebase exploration, multimodal/UI tasks, and cross-family hosting (`agy` can also run `claude-opus-5-5-high` and `claude-sonnet-5-5-*`).
+   - **Google (`agy`: `gemini-3.8-flash-*`, `gemini-4-hydrogen-{low,medium,high}`):** broad-context synthesis, fast codebase exploration, multimodal/UI tasks, and cross-family hosting (`agy` can also run `claude-opus-5-5-high` and `claude-sonnet-5-5-*`).
    - **Anthropic (`claude`: `haiku`, `sonnet`, `opus`):** architectural synthesis, nuanced code/prose generation, and exploratory reasoning.
 2. **Epistemic Independence = Different Model Family:**
    - When `independent: true` (reviews, critiques, security audits), `route.py` ensures the reviewer uses a **different model family** (`openai` vs `google` vs `anthropic`) from the builder (`--builder`), not merely a different CLI binary.
@@ -45,12 +45,12 @@ Evaluate each work package through four gates, in order. Each gate yields a deci
 | Tier | Claude Code (`claude`) | Codex CLI (`codex`) | Antigravity CLI (`agy`) |
 |---|---|---|---|
 | **fast** | `haiku` | `gpt-5.6-luna` / low | `gemini-3.8-flash-low` |
-| **standard** | `sonnet` | `gpt-5.6-sol` / medium | `gemini-4-argon-medium` |
-| **frontier** | `opus` | `gpt-6-astra` / high | `gemini-4-argon-high` |
+| **standard** | `sonnet` | `gpt-5.6-sol` / medium | `gemini-4-hydrogen-medium` |
+| **frontier** | `opus` | `gpt-6-astra` / high | `gemini-4-hydrogen-high` |
 | **frontier_max** | `opus` (effort max) | `gpt-6-astra` / xhigh | `claude-opus-5-5-high` |
 
 Notes:
-- Updated 2026-10-24 for `agy 1.4.4` and `Claude Code 2.1.308`. `gemini-3.1-pro-high` was retired by `agy` in favor of `gemini-4-argon-{low,medium,high}` and `claude-{sonnet,opus}-5-5-*`.
+- Updated 2026-10-24 for `agy 1.4.4` and `Claude Code 2.1.308`. `gemini-3.1-pro-high` was retired by `agy` in favor of `gemini-4-hydrogen-{low,medium,high}` and `claude-{sonnet,opus}-5-5-*`.
 - `Claude Code 2.1.308` (`%LOCALAPPDATA%\Claude-Data\...`) is authenticated and automatically resolved by `ao_common.py`.
 
 ### Channel choice

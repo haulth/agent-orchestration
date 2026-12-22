@@ -35,7 +35,9 @@ Smart workers do more than execute blindly—they surface flaws in your plan:
 - `timeout` → Inspect partial effects first; resume with narrower scope or re-split.
 - `permission` → Fix the gate decision or ask the user; do not retry blindly.
 - `auth` → Stop and report to the user.
-- `model_or_config` → Switch to `fallback_model` once.
+- `model_or_config` → `agent_run.py` already retried once with the CLI's default model when the model was auto-picked (`model_fallback_from` in `meta.json`); otherwise switch to `fallback_model` once.
+- `quota` → The vendor is out of credits or rate-limited. Do not retry it: `route.py` skips it for 1 h (`~/.agent-orchestration/cooldown.json`). Route to another vendor, or tell the user when it resets.
+- `timeout` with large `tokens_used` → the brief was too open. Narrow it (named files and line ranges, one question), do not just raise the timeout.
 - `process_error` → Read log tail; retry once only if transient.
 
 ## Earned autonomy (track record)

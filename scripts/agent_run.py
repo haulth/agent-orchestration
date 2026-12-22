@@ -201,10 +201,12 @@ def classify2(timed_out, code, ok_status, result, errors, denied, err_text):
     low = err_text.lower()
     if not result and denied:
         return "permission"
+    if ao.QUOTA_RE.search(low):
+        return "quota"
     if re.search(r"\b(401|403|unauthorized|not logged in|invalid api key)\b", low):
         return "auth"
-    if re.search(r"(model[^\n]*(not found|not supported|unsupported|does not exist)"
-                 r"|unknown model|invalid config|failed to (load|parse) config)", low):
+    if re.search(r"(model[^\n]*(not found|not supported|unsupported|does not exist|not recognized)"
+                 r"|unknown model|invalid model|invalid config|failed to (load|parse) config)", low):
         return "model_or_config"
     if code != 0 or not ok_status:
         return "process_error"
@@ -259,7 +261,18 @@ def parse_codex(j, out, err, code, timed_out):
         except ValueError as e:
             errors = [f"invalid JSON: {e}"]
     return {"result": result, "errors": errors, "evidence_warnings": ev_warn, "tokens": tokens,
-            "sid": sid, "failure": classify(code, timed_out, result, errors, log), "denied": 0}
+            "sid": sid, "failure": _codex_failure(code, timed_out, result, errors, log), "denied": 0}
+
+
+def _codex_failure(code, timed_out, result, errors, log):
+    f = classify(code, timed_out, result, errors, log)
+    if f in ("process_error", "auth", "no_result"):
+        err = "\n".join(l for l in log.splitlines() if re.match(r"\s*(error|fatal)\b", l, re.I))
+        if ao.QUOTA_RE.search(err):
+            return "quota"
+        if re.search(r"model[^\n]*(not found|not supported|unsupported|does not exist|not recognized)", err, re.I):
+            return "model_or_config"
+    return f
 
 
 def build_agy(j):
@@ -463,6 +476,14 @@ def run_one(a):
             if not inside(d, project):
                 raise Usage(f"--add-dir {d} is outside the project {project}; needs --allow-outside "
                             "and the user's approval")
+    for cf in a.context_file:
+        cp = Path(cf) if Path(cf).is_absolute() else project / cf
+        if not cp.is_file():
+            raise Usage(f"--context-file {cf} does not exist; the worker would be told to read a missing file")
+    cd_rec = ao.cooldown(a.agent)
+    if cd_rec and not getattr(a, "_model_retry", False):
+        print(f"note: {a.agent} hit a usage/rate limit earlier ({cd_rec.get('message')}); "
+              "this run will probably fail the same way", file=sys.stderr)
     models = ao.load_models()
     caps_p = ao.ao_home() / "capabilities.json"
     try:
@@ -474,8 +495,11 @@ def run_one(a):
     run_label = a.name or raw_task or "task"
 
     tcfg = (ao.dynamic_tier_config(models, caps, a.agent, a.tier) if a.tier else None) or {}
-    a.model = a.model or tcfg.get("model")
-    a.effort = a.effort or tcfg.get("effort")
+    if not hasattr(a, "_model_auto"):
+        a._model_auto = not a.model
+    if not getattr(a, "_model_retry", False):
+        a.model = a.model or tcfg.get("model")
+        a.effort = a.effort or tcfg.get("effort")
     inferred_tier = a.tier or ao.infer_tier(a.agent, a.model, models)
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -485,8 +509,14 @@ def run_one(a):
         ensure_excluded(project)
     attempt = next_attempt_dir(out)
     brief_path = attempt / "brief.md"
-    brief_bytes = _inject_context_and_skills(Path(a.brief).read_bytes(), a.context_file, resolved_skills, project)
+    raw_brief = Path(a.brief).read_bytes()
+    brief_warnings = ao.lint_brief(raw_brief.decode("utf-8", "replace"), project, a.context_file)
+    brief_bytes = _inject_context_and_skills(raw_brief, a.context_file, resolved_skills, project)
+    if not getattr(a, "no_auto_context", False):
+        brief_bytes += ao.project_context(project, a.context_file, a.timeout).encode("utf-8")
     brief_path.write_bytes(brief_bytes)
+    if brief_warnings and not getattr(a, "_model_retry", False):
+        print("BRIEF WARNING: " + " | ".join(brief_warnings), file=sys.stderr)
 
     use_schema = str(a.schema).lower() != "none"
     schema_path = str(Path(a.schema).resolve()) if use_schema else None
@@ -536,6 +566,7 @@ def run_one(a):
     meta = {
         "ok": p["failure"] is None, "failure": p["failure"], "schema_errors": p["errors"][:10],
         "evidence_warnings": p.get("evidence_warnings") or [],
+        "brief_warnings": brief_warnings,
         "exit_code": code, "timed_out": timed_out, "duration_s": duration,
         "tokens_used": p["tokens"], "tokens_note": "cumulative for the session" if a.resume and a.agent == "codex" else "this run",
         "session_id": p["sid"] or a.resume, "resumed": bool(a.resume),
@@ -561,6 +592,22 @@ def run_one(a):
                                  f"{ao.ao_home()} (read-only sandbox?); set AO_HOME to a writable folder "
                                  "if resume or the ledger matter for this run")
     (attempt / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    if meta["failure"] == "quota":
+        ao.set_cooldown(a.agent, e + o)
+        meta["advice"] = (f"{a.agent} is out of quota/rate-limited: do not retry it; route.py skips it for 1h. "
+                          "Use another vendor or wait.")
+        (attempt / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    if (meta["failure"] == "model_or_config" and a._model_auto and a.model
+            and not getattr(a, "_model_retry", False)):
+        # the auto-picked model is not available to this account: retry once with the CLI's own default
+        bad = a.model
+        if a.agent == "agy":
+            ao._AGY_LIVE.update(t=time.time(), models=ao.parse_agy_model_list(e))
+        a._model_retry, a.model, a.effort = True, None, None
+        meta2, res2, log2 = run_one(a)
+        meta2["model_fallback_from"] = bad
+        Path(meta2["run_dir"], "meta.json").write_text(json.dumps(meta2, indent=2), encoding="utf-8")
+        return meta2, res2, log2
     return meta, p["result"], (attempt / "run.log")
 
 
@@ -580,6 +627,10 @@ def cmd_run(a):
         print(f"WARNING: changed outside --may-write: {meta['violations']}")
     if meta.get("evidence_warnings"):
         print(f"EVIDENCE WARNING: {meta['evidence_warnings']}")
+    if meta.get("model_fallback_from"):
+        print(f"NOTE: model {meta['model_fallback_from']} is not available to this account; reran with the CLI default")
+    if meta.get("advice"):
+        print("ADVICE: " + meta["advice"])
     if meta["auto_denied_count"]:
         print(f"WARNING: {meta['auto_denied_count']} tool call(s) were auto-denied; the result may be "
               "incomplete (check the brief's file list and permissions)")
@@ -816,6 +867,8 @@ def main():
     r.add_argument("--add-dir", action="append", default=[])
     r.add_argument("--context-file", action="append", default=[],
                    help="shared blackboard / upstream artifact paths appended to the brief for direct reading")
+    r.add_argument("--no-auto-context", action="store_true",
+                   help="do not append the runner context block (git state, rule files, time box)")
     r.add_argument("--skill", action="append", default=[],
                    help="installed specialized skill name or SKILL.md path to attach to the worker's brief")
     r.add_argument("--worktree", action="store_true",

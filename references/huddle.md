@@ -24,7 +24,7 @@ Candor is not timidity, and "not feasible" is a claim that needs support. Every 
 Otherwise it is a worry, not an objection: record it as a risk and proceed.
 
 ## Roster
-2–3 panelists. **Epistemic diversity beats count.** Give each one a distinct lens and, where possible, a **different model family** (for example OpenAI `gpt-6-astra` + Google `gemini-4-argon-high` + Anthropic `claude-opus-5-5-high` / `opus`).
+2–3 panelists. **Epistemic diversity beats count.** Give each one a distinct lens and, where possible, a **different model family** (for example OpenAI `gpt-6-astra` + Google `gemini-4-hydrogen-high` + Anthropic `claude-opus-5-5-high` / `opus`).
 
 | Lens | Core Question |
 |---|---|

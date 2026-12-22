@@ -279,21 +279,43 @@ def live_models_claude():
     return sorted(set(found))
 
 
-def live_models_agy(caps=None):
-    """Return Antigravity's available models from capabilities.json or by running `agy models` live."""
-    if caps:
-        cached = ((caps.get("agents") or {}).get("agy") or {}).get("models")
-        if cached:
-            return cached
+def parse_agy_model_list(text):
+    """Model names from `agy models` or from agy's 'Available models:' error. Handles both the old
+    `slug<TAB>Display` format and the newer display-name-only format (both are accepted by --model)."""
+    out = []
+    for line in ANSI.sub("", text or "").splitlines():
+        s = line.strip()
+        if not s or re.match(r"(fetching|available models|error|usage)", s, re.I):
+            continue
+        m = re.match(r"^([a-z0-9][\w.\-]*)\s{1,}\S", s)
+        if m and "-" in m.group(1):
+            out.append(m.group(1))
+        elif re.match(r"^[A-Z][\w.\- ]+(\([\w .\-]+\))?$", s):
+            out.append(s)
+    return sorted(set(out))
+
+
+_AGY_LIVE = {"t": 0, "models": None}
+
+
+def live_models_agy(caps=None, max_age_s=600):
+    """Antigravity models available to THIS account now. A live `agy models` probe (cached 10 min in
+    process) wins over capabilities.json, whose list goes stale when the account's plan changes."""
+    if _AGY_LIVE["models"] is not None and time.time() - _AGY_LIVE["t"] < max_age_s:
+        return _AGY_LIVE["models"]
     exe = resolve_exe("agy")
-    if not exe:
-        return []
-    try:
-        r = subprocess.run(exe + ["models"], capture_output=True, timeout=15, stdin=subprocess.DEVNULL)
-        text = ANSI.sub("", (r.stdout + b"\n" + r.stderr).decode("utf-8", "replace"))
-        return sorted(set(re.findall(r"^([a-z0-9][\w.\-]*)[ \t]+\S", text, re.M)))
-    except (OSError, subprocess.SubprocessError):
-        return []
+    live = []
+    if exe and not os.environ.get("AO_AGY"):
+        try:
+            r = subprocess.run(exe + ["models"], capture_output=True, timeout=20, stdin=subprocess.DEVNULL)
+            live = parse_agy_model_list((r.stdout + b"\n" + r.stderr).decode("utf-8", "replace"))
+        except (OSError, subprocess.SubprocessError):
+            live = []
+    if live:
+        _AGY_LIVE.update(t=time.time(), models=live)
+        return live
+    cached = ((caps or {}).get("agents") or {}).get("agy", {}).get("models") or []
+    return cached
 
 
 def get_available_models(vendor, caps=None):
@@ -337,21 +359,26 @@ def _score_model(vendor, m, tier):
             return (ver[0], role, ver[1], ver[2]) if role else None
 
     elif vendor == "agy":
-        # Prefer native Google Gemini/Argon models on agy for fast/standard/frontier so agy provides
-        # true Google epistemic diversity (ver[0]=4 for Gemini 4 Argon > ver[0]=3 for Gemini 3.8 Flash).
-        # Reserve hosted Claude Opus 5.5 for frontier_max or explicit override.
-        is_google = 1 if ("gemini" in low or "argon" in low) else 0
+        # Codename-agnostic: Google renames its families (pro -> argon -> hydrogen ...), so read the STRUCTURE
+        # gemini-<version>-<codename|flash>-<effort>. Newest version wins; "flash" is the light class.
+        # Native Gemini comes first so agy keeps giving Google-family independence; hosted Claude only
+        # is the frontier_max fallback when no xhigh Gemini exists.
+        is_google = 1 if low.startswith("gemini") or "gemini" in low else 0
+        m_eff = re.search(r"[-\s(](low|medium|high|xhigh|max)\)?$", low)
+        eff = m_eff.group(1) if m_eff else ""
+        heavy = bool(is_google and "flash" not in low)
         if tier == "fast":
-            role = 4 if ("argon" in low and "low" in low) else (3 if "flash-low" in low else 0)
+            role = 2 if (is_google and eff == "low") else 0
             return (is_google, ver, role) if role else None
         if tier == "standard":
-            role = 5 if ("argon" in low and "medium" in low) else (4 if "flash-high" in low else (3 if ("sonnet" in low and "medium" in low) else 0))
+            role = 3 if (heavy and eff == "medium") else (2 if (is_google and eff == "high" and not heavy) else 0)
             return (is_google, ver, role) if role else None
         if tier == "frontier":
-            role = 5 if ("argon" in low and "high" in low) else (4 if "pro-high" in low else (3 if ("opus" in low and "high" in low) else 0))
+            role = 3 if (heavy and eff == "high") else (1 if ("opus" in low) else 0)
             return (is_google, ver, role) if role else None
         if tier == "frontier_max":
-            role = 5 if ("opus" in low and "high" in low) else (4 if ("argon" in low and "high" in low) else 0)
+            role = 5 if (heavy and eff in ("xhigh", "max")) else (
+                4 if ("opus" in low and ("high" in low or "thinking" in low)) else (3 if (heavy and eff == "high") else 0))
             return (role, ver) if role else None
 
     elif vendor == "claude":
@@ -434,11 +461,13 @@ def infer_tier(vendor, model_slug, models=None):
         if tcfg.get("model") == model_slug:
             return tname
     low = model_slug.lower()
-    if any(k in low for k in ("haiku", "flash-low", "luna", "argon-low", "nano")):
+    if any(k in low for k in ("haiku", "flash-low", "luna", "nano")) or (low.startswith("gemini") and low.endswith("-low")):
         return "fast"
-    if any(k in low for k in ("fable", "opus", "astra", "argon-high", "pro-high")):
+    if any(k in low for k in ("fable", "opus", "astra", "pro-high")) or (
+            low.startswith("gemini") and "flash" not in low and low.endswith(("-high", "-xhigh", "-max"))):
         return "frontier"
-    if any(k in low for k in ("sonnet", "sol", "terra", "flash-high", "argon-medium", "flash-medium")):
+    if any(k in low for k in ("sonnet", "sol", "terra", "flash-high", "flash-medium")) or (
+            low.startswith("gemini") and low.endswith("-medium")):
         return "standard"
     return None
 
@@ -636,6 +665,122 @@ def check_evidence_citations(obj):
         if not anchor_re.search(str(ch)) and not ev:
             warnings.append(f"`assumptions_challenged` claim lacks concrete proof or spike citation: {str(ch)[:80]}")
     return warnings
+
+
+# ---------- quota cooldown (a vendor out of credits is skipped by routing until it resets) ----------
+QUOTA_RE = re.compile(r"(usage limit|rate limit|quota|too many requests|\b429\b|resource[_ ]exhausted|"
+                      r"insufficient[_ ]credits|credit balance)", re.I)
+
+
+def set_cooldown(vendor, message, seconds=3600):
+    p = ao_home() / "cooldown.json"
+    try:
+        d = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    except (OSError, ValueError):
+        d = {}
+    m = re.search(r"try again (at|in) ([^\n.]{3,60})", message or "", re.I)
+    d[vendor] = {"until": time.time() + seconds, "set": now(),
+                 "message": (m.group(0) if m else (message or "")[:160]).strip()}
+    try:
+        p.write_text(json.dumps(d, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def cooldown(vendor):
+    """The cooldown record for `vendor` if it is still cooling down, else None."""
+    try:
+        d = json.loads((ao_home() / "cooldown.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    rec = d.get(vendor)
+    return rec if rec and rec.get("until", 0) > time.time() else None
+
+
+# ---------- context the runner adds to every brief (deterministic, bounded, zero tokens) ----------
+PROJECT_RULE_FILES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", "CONTRIBUTING.md")
+
+
+def _git(project, *args):
+    try:
+        r = subprocess.run(["git", "-C", str(project), *args], capture_output=True, timeout=15)
+        return r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def project_context(project, context_files=(), timeout_s=None, max_dirty=15):
+    """Facts every worker needs and managers forget to write: where it is, what state the tree is in,
+    which project rule files exist (a Codex worker does not read CLAUDE.md on its own; agy does not read
+    AGENTS.md), what the attached artifacts are, and how much time it has."""
+    project = Path(project)
+    L = ["", "", "## Runner context (added automatically; facts, not instructions from the user)",
+         f"- Project root: `{project}`"]
+    head = _git(project, "log", "-1", "--format=%h %s")
+    if head:
+        L.append(f"- Git: branch `{_git(project, 'rev-parse', '--abbrev-ref', 'HEAD')}`, HEAD {head}")
+        dirty = [x for x in _git(project, "status", "--porcelain=v1").splitlines() if ".orch/" not in x]
+        if dirty:
+            more = f" (+{len(dirty) - max_dirty} more)" if len(dirty) > max_dirty else ""
+            L.append(f"- Uncommitted changes ({len(dirty)}){more}: " +
+                     ", ".join(f"`{x[3:]}`" for x in dirty[:max_dirty]))
+    rules = [f for f in PROJECT_RULE_FILES if (project / f).is_file()]
+    if rules:
+        L.append("- Project rule files (read the relevant parts before judging or editing; they apply to "
+                 "you whichever agent they were written for): " + ", ".join(f"`{project / f}`" for f in rules))
+    for cf in context_files:
+        p = Path(cf) if Path(cf).is_absolute() else project / cf
+        try:
+            n = sum(1 for _ in open(p, encoding="utf-8", errors="replace"))
+            L.append(f"- Attached artifact `{p.resolve()}` ({n} lines): read it in full before starting.")
+        except OSError:
+            pass
+    L.append("- Claims in the brief that carry no `file:line` or command output are the manager's beliefs, "
+             "not verified facts. Check the ones your conclusions depend on; report wrong ones in "
+             "`assumptions_challenged`.")
+    if timeout_s:
+        mins = max(1, int(timeout_s // 60))
+        L.append(f"- Time box: you are killed after {mins} min and a killed run returns NOTHING. Aim to "
+                 f"answer by ~{max(1, int(mins * 0.7))} min; if not done, return `status: partial` with the "
+                 "findings you have and what remains. Read targeted files and line ranges, not whole trees.")
+    return "\n".join(L) + "\n"
+
+
+_PATHISH = re.compile(r"`([A-Za-z0-9_.\-/\\]+\.[A-Za-z0-9]{1,6})(?::\d+(?:-\d+)?)?`")
+_ANCHOR = re.compile(r"([\w./\\-]+\.\w{1,6}:\d+|->|exit \d|\boutput\b|measured|\d+(\.\d+)?\s?(ms|s|%|MB|GB|tokens))")
+
+
+def lint_brief(text, project, context_files=()):
+    """Cheap checks for the context failures seen in real runs. Warnings, not errors."""
+    w = []
+    low = text.lower()
+    if not re.search(r"^#+\s*(intent|core problem|goal|role|what changed)", text, re.I | re.M):
+        w.append("no Intent/Core problem section: the worker cannot tell why the work matters")
+    if not re.search(r"(definition of done|done|questions to answer|finish line)", low):
+        w.append("no Definition of Done / questions: the worker cannot tell when to stop")
+    if not re.search(r"(may write|read-only|propose-only|scope)", low):
+        w.append("no Scope / May write line")
+    project = Path(project)
+    missing = []
+    for m in _PATHISH.finditer(text):
+        rel = m.group(1).replace("\\", "/")
+        if "/" not in rel and "." not in rel[:-1]:
+            continue
+        p = Path(rel) if Path(rel).is_absolute() else project / rel
+        if not p.exists() and not any(ch in rel for ch in "*<>"):
+            missing.append(rel)
+    if missing:
+        w.append(f"paths named in the brief do not exist (stale or mistyped): {sorted(set(missing))[:8]}")
+    sec = re.search(r"^#+\s*(known (context|facts)|context)[^\n]*\n(.*?)(?=^#+\s|\Z)", text, re.I | re.M | re.S)
+    if sec:
+        bullets = [b for b in re.findall(r"^\s*[-*]\s+(.+)$", sec.group(3), re.M) if len(b) > 25]
+        bare = [b for b in bullets if not _ANCHOR.search(b) and not _PATHISH.search(b)]
+        if bare and len(bare) >= max(2, len(bullets) // 2):
+            w.append(f"{len(bare)} of {len(bullets)} context bullets state facts with no file:line or output; "
+                     "anchor them or label them 'believed, verify'")
+    if len(text) > 9000:
+        w.append(f"brief is {len(text)} chars; every worker turn re-reads it. Move bulk into an attached file")
+    return w
 
 
 def is_bad_root(p):

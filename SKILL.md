@@ -1,6 +1,6 @@
 ---
 name: agent-orchestration
-version: 1.0.1
+version: 1.0.2
 license: MIT
 description: Manage subagents like a professional manager and coordinate intelligent multi-agent collaboration with low token cost. It covers whether to delegate at all, choosing a team shape, picking the right brief mode (tight, guided, or exploratory so structure never limits agent intelligence), routing to the right model family and vendor (Claude subagents, Codex CLI, Antigravity/agy, `claude -p`), sharing context directly via a Shared Blackboard (`--context-file`) and native peer messaging, running constructive & empirical huddles, and accepting results on evidence. Use it whenever a task could be split across agents or models, whenever you consider spawning subagents, running work in parallel, handing a task to Codex, Antigravity or Claude, getting a second opinion or independent review, or coordinating a multi-step job.
 ---
@@ -46,6 +46,7 @@ Six principles drive every rule below:
 5. **Pass the four gates:** Delegation & Brief Mode → Permission & Isolation → Cognitive Model Routing → Verification (`references/gates-and-routing.md`). Run `scripts/route.py` (zero tokens) to get the recommended vendor, model family, tier, brief mode, verify level, and command. Override freely when you have context it lacks—just state why in one line.
 6. **Issue work orders & connect the Shared Blackboard** (`references/brief-and-budget.md`):
    - Pick the brief mode (`tight` 4-line brief for lookups/small edits; `guided` for standard builds/reviews; `exploratory` for debugging, research, and design).
+   - **Context is the job (`brief-and-budget.md` → "Context that actually reaches the worker"):** separate *verified* facts (`file:line`, command output) from *beliefs to verify*, name the starting files and line ranges, say which decision the answer feeds. Wrong context cost more than missing context in real runs. The runner appends git state, project rule files and a time box, and lints the brief.
    - **Avoid lossy manager relays:** when Worker B builds on or reviews Worker A's work, pass Worker A's artifact/diff directly via `--context-file <path>` (or native `send_message`) instead of re-summarizing it yourself.
 7. **Run and wait (Hardware-Aware Parallelism + Specialized Skills).** Launch independent packages in parallel (`agent_run.py batch` or native sub-agents), automatically scaling concurrency (`wip`) to the machine's live CPU cores, free RAM, GPU VRAM, and disk headroom (`ao_common.probe_hardware()`). Attach domain-specific skills via `--skill <skill_name>` when a worker needs specialized tools or workflows. Use `--name <slug>` for descriptive run folders while keeping `--task-type` canonical (`review`, `implement`, `explore`, `debug`...). Never poll or fabricate results.
 8. **Accept once, on evidence & epistemic signals** (`references/verification.md`):
@@ -88,7 +89,7 @@ Protocol in 5 steps:
 Match the work to the model family's cognitive strengths:
 - **OpenAI (`codex`):** surgical logic, deep debugging, methodological/statistical auditing, refactoring, non-interactive `codex review`, `--worktree`, and `--search`.
 - **Anthropic (`claude`):** architectural synthesis, 1M-context deep code/prose reasoning (`nghi/claude-opus-5[1m]`, `claude-opus-5-5`, `claude-sonnet-5-5`), fast `--bare` headless runs, `--worktree`, `--bg` daemons, and `claude ultrareview`.
-- **Google (`agy`):** broad-context synthesis, rapid multi-file exploration, multimodal/UI, plus cross-family hosting (`gemini-4-argon-*`, `claude-opus-5-5-*`).
+- **Google (`agy`):** broad-context synthesis, rapid multi-file exploration, multimodal/UI, plus cross-family hosting (`gemini-4-hydrogen-*`, `claude-opus-5-5-*`).
 
 **Epistemic Independence:** An independent reviewer (`review`, `security-review`, `critique`) must use a **different model family** from the builder (`route.py --task-type review --builder <vendor>` enforces this automatically).
 

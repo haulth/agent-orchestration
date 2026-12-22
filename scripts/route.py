@@ -151,7 +151,8 @@ def route(a):
         mode_desc = "same-model clean-context sub-agents" if same_model_req else "clean-context sub-agents & intra-host models"
         reasons.append(f"single-host mode ({a.manager} only): using {mode_desc}")
     else:
-        avail = [c for c in cands if c[2] or (ao.resolve_exe(c[0]) and agents.get(c[0], {}).get("authenticated") is not False)]
+        avail = [c for c in cands if c[2] or (ao.resolve_exe(c[0]) and agents.get(c[0], {}).get("authenticated") is not False
+                                              and not ao.cooldown(c[0]))]
     if a.need:
         matched = [c for c in avail if all(k.lower() in caps_text(caps, c[0]) for k in a.need)]
         if matched:
