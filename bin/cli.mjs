@@ -6,7 +6,7 @@
  *   npx github:haulth/agent-orchestration [install] [--dry-run] [--no-backup] [--home <dir>]
  *   npx github:haulth/agent-orchestration doctor
  *   npx github:haulth/agent-orchestration uninstall
- *   npx github:haulth/agent-orchestration <route|anatomy|run|batch|verdict|stats|sandbox|discover> [args...]
+ *   npx github:haulth/agent-orchestration <route|handoff|contract|anatomy|run|batch|verdict|stats|report|sandbox|discover> [args...]
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -213,7 +213,12 @@ Usage:
   npx github:haulth/agent-orchestration uninstall
   npx github:haulth/agent-orchestration route [args...]
   npx github:haulth/agent-orchestration anatomy <init|settle|audit|amend|inspect> [args...]
-  npx github:haulth/agent-orchestration <run|batch|verdict|stats> [args...]
+  npx github:haulth/agent-orchestration <run|batch|verdict|stats|report> [args...]
+  npx github:haulth/agent-orchestration ask --to <codex|agy|claude> "message" [--thread NAME] [--file F]
+  npx github:haulth/agent-orchestration panel "question" --ask "codex: angle" --ask "agy: angle"
+  npx github:haulth/agent-orchestration threads
+  npx github:haulth/agent-orchestration handoff [--check "npm test"] [--contract F] [--goal "..."]
+  npx github:haulth/agent-orchestration contract <new|check|baseline|brief|run|accept> [args...]
   npx github:haulth/agent-orchestration sandbox <check|search|install|list|remove|purge> [args...]
   npx github:haulth/agent-orchestration discover [--quick]
 
@@ -235,13 +240,19 @@ if (sub === "-h" || sub === "--help" || sub === "help") {
   cmdDoctor();
 } else if (sub === "route") {
   forwardPython("route.py", [], rest);
+} else if (["ask", "panel", "threads"].includes(sub)) {
+  forwardPython("talk.py", [sub === "threads" ? "list" : sub], rest);
+} else if (sub === "contract") {
+  forwardPython("contract.py", [], rest);
+} else if (sub === "handoff") {
+  forwardPython("handoff.py", [], rest);
 } else if (sub === "anatomy") {
   forwardPython("anatomy.py", [], rest);
 } else if (sub === "sandbox") {
   forwardPython("skill_sandbox.py", [], rest);
 } else if (sub === "discover") {
   forwardPython("discover.py", [], rest);
-} else if (["run", "batch", "verdict", "stats"].includes(sub)) {
+} else if (["run", "batch", "verdict", "stats", "report"].includes(sub)) {
   forwardPython("agent_run.py", [sub], rest);
 } else {
   printHelp();

@@ -200,8 +200,21 @@ def resolve_exe(vendor):
 
 
 # ---------- Real-Time Live Model Discovery (never out-of-date) ----------
+def codex_catalog():
+    """Models the Codex service offers this account, best first. Other local files also name models it refuses."""
+    try:
+        d = json.loads((Path.home() / ".codex" / "models_cache.json").read_text(encoding="utf-8"))
+        ms = [m for m in d.get("models") or [] if m.get("slug") and m.get("visibility") == "list"]
+        return [m["slug"] for m in sorted(ms, key=lambda m: m.get("priority") or 999)]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
+
+
 def live_models_codex():
-    """Inspect Codex CLI's live local state, config, and docs to list all currently available models."""
+    """Models this account can use: the service's own catalog, or a guess from local files without one."""
+    listed = codex_catalog()
+    if listed:
+        return sorted(set(listed))
     found = []
 
     def walk(o):
@@ -413,6 +426,11 @@ def dynamic_tier_config(models, caps, vendor, tier_name):
         if sc is not None:
             scored.append((sc, m))
     if not scored:
+        offered = codex_catalog() if vendor == "codex" else []
+        if offered and base_cfg.get("model") not in offered:
+            # nothing offered fits this tier: the account's best model beats one the service will refuse
+            base_cfg.update(model=offered[0], source="account_catalog")
+            return base_cfg
         base_cfg["source"] = "static_fallback"
         return base_cfg
     scored.sort(reverse=True)
@@ -704,12 +722,13 @@ PROJECT_RULE_FILES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", "CO
 def _git(project, *args):
     try:
         r = subprocess.run(["git", "-C", str(project), *args], capture_output=True, timeout=15)
-        return r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else ""
+        # keep leading spaces: they are data in `status --porcelain`
+        return r.stdout.decode("utf-8", "replace").rstrip() if r.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         return ""
 
 
-def project_context(project, context_files=(), timeout_s=None, max_dirty=15):
+def project_context(project, context_files=(), timeout_s=None, max_dirty=15, envelope=True):
     """Facts every worker needs and managers forget to write: where it is, what state the tree is in,
     which project rule files exist (a Codex worker does not read CLAUDE.md on its own; agy does not read
     AGENTS.md), what the attached artifacts are, and how much time it has."""
@@ -735,6 +754,8 @@ def project_context(project, context_files=(), timeout_s=None, max_dirty=15):
             L.append(f"- Attached artifact `{p.resolve()}` ({n} lines): read it in full before starting.")
         except OSError:
             pass
+    if not envelope:  # a conversation: talk.py already says how to answer and when time runs out
+        return "\n".join(L) + "\n"
     L.append("- Claims in the brief that carry no `file:line` or command output are the manager's beliefs, "
              "not verified facts. Check the ones your conclusions depend on; report wrong ones in "
              "`assumptions_challenged`.")

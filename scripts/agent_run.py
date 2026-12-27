@@ -10,6 +10,7 @@
   agent_run.py batch plan.json [--wip N] [--audit]
   agent_run.py verdict RUN_DIR accept|revise|escalate|rollback|takeover [--note "..."]
   agent_run.py stats [--project P] [--task-type T]
+  agent_run.py report [--days N] [--project P] [--redact] [--json]   what the tokens bought
 
 Every attempt writes <out>/attempt-<n>/{brief.md,result.json|txt,run.log,meta.json} and appends
 one record to the shared ledger (~/.agent-orchestration/ledger.jsonl). Stdout is compact: one meta
@@ -229,6 +230,8 @@ def build_codex(j):
     cmd = ao.resolve_exe("codex") + ["exec"]
     if a.resume:
         cmd += ["resume", a.resume]
+        # `exec resume` has no --sandbox flag; without this a read-only thread could wake up with the config default
+        cmd += ["-c", f'sandbox_mode="{"workspace-write" if a.mode == "write" else "read-only"}"']
     else:
         cmd += ["-s", "workspace-write" if a.mode == "write" else "read-only", "-C", str(j.project)]
         if getattr(a, "worktree", False):
@@ -278,7 +281,9 @@ def _codex_failure(code, timed_out, result, errors, log):
 def build_agy(j):
     a = j.a
     prompt = (f"Read the work order at {j.brief_path.resolve()} and follow it. "
-              "Return only the result envelope JSON.")
+              "Return only the result envelope JSON.") if j.use_schema else (
+              f"Read the message at {j.brief_path.resolve()} and reply to it. Your reply is the answer itself: "
+              "plan mode is only a read-only guard here, so write no plan or artifact files and wait for no approval.")
     mins = max(1, math.ceil(a.timeout / 60))
     cmd = ao.resolve_exe("agy") + ["-p", prompt, "--output-format", "json", "--print-timeout", f"{mins}m",
                                    "--mode", "accept-edits" if a.mode == "write" else "plan",
@@ -409,6 +414,9 @@ def _inject_context_and_skills(brief_bytes, context_files, skills, project):
                 lines.append(f"- **{sinfo['name']}** (`{sinfo.get('scope', 'parent')}`): Read `{sinfo['path']}` (skill folder `{sinfo['dir']}` is already mounted & readable)")
             else:
                 lines.append(f"- `{sinfo}`")
+        lines.append("Use what helps and leave the rest: a skill is a tool here, not a procedure to complete. This work "
+                     "order's goal, scope and evidence rules win over it. Nobody can answer you mid-run, so where a skill "
+                     "says to ask or wait for approval, choose the sensible default and say which you chose.")
     if context_files:
         lines.append("\n\n## Shared Blackboard / Upstream Artifacts (read directly as needed)")
         for cf in context_files:
@@ -510,10 +518,12 @@ def run_one(a):
     attempt = next_attempt_dir(out)
     brief_path = attempt / "brief.md"
     raw_brief = Path(a.brief).read_bytes()
-    brief_warnings = ao.lint_brief(raw_brief.decode("utf-8", "replace"), project, a.context_file)
+    brief_warnings = [] if getattr(a, "no_lint", False) else ao.lint_brief(
+        raw_brief.decode("utf-8", "replace"), project, a.context_file)
     brief_bytes = _inject_context_and_skills(raw_brief, a.context_file, resolved_skills, project)
     if not getattr(a, "no_auto_context", False):
-        brief_bytes += ao.project_context(project, a.context_file, a.timeout).encode("utf-8")
+        brief_bytes += ao.project_context(
+            project, a.context_file, a.timeout, envelope=str(a.schema).lower() != "none").encode("utf-8")
     brief_path.write_bytes(brief_bytes)
     if brief_warnings and not getattr(a, "_model_retry", False):
         print("BRIEF WARNING: " + " | ".join(brief_warnings), file=sys.stderr)
@@ -548,6 +558,15 @@ def run_one(a):
 
     p = ADAPTERS[a.agent][1](j, o, e, code, timed_out)
 
+    # Codex and agy report a running total for the session; charge each run only for its own share.
+    total, tokens_note = p["tokens"], "this run"
+    if a.agent in ("codex", "agy") and a.resume and total is not None:
+        before_tokens = (ao.load_session(a.agent, a.resume) or {}).get("tokens_total")
+        if before_tokens is not None and total >= before_tokens:
+            p["tokens"], tokens_note = total - before_tokens, f"this run (session total {total})"
+        else:
+            tokens_note = "cumulative for the session"
+
     changed, violations, git_note = [], [], "checked"
     after = snapshot(project) if (is_git and before is not None) else None
     if is_git and before is not None and after is not None:
@@ -568,7 +587,7 @@ def run_one(a):
         "evidence_warnings": p.get("evidence_warnings") or [],
         "brief_warnings": brief_warnings,
         "exit_code": code, "timed_out": timed_out, "duration_s": duration,
-        "tokens_used": p["tokens"], "tokens_note": "cumulative for the session" if a.resume and a.agent == "codex" else "this run",
+        "tokens_used": p["tokens"], "tokens_note": tokens_note,
         "session_id": p["sid"] or a.resume, "resumed": bool(a.resume),
         "agent": a.agent, "mode": a.mode, "model": a.model or "cli default",
         "effort": a.effort or "cli default", "cwd": str(project), "run_dir": str(attempt),
@@ -581,12 +600,13 @@ def run_one(a):
     if p.get("cost") is not None:
         meta["cost_usd"] = p["cost"]
     saved = ao.save_session(a.agent, meta["session_id"], {"mode": a.mode, "may_write": a.may_write,
-                                                          "project": str(project)})
+                                                          "project": str(project), "tokens_total": total})
     logged = True
     if not a.no_ledger:
         logged = ao.ledger_append({"type": "run", **{k: meta[k] for k in (
             "agent", "model", "effort", "tier", "task_type", "risk", "project", "run_dir", "ok",
-            "failure", "tokens_used", "duration_s", "auto_denied_count")}, "violations": len(violations)})
+            "failure", "tokens_used", "duration_s", "auto_denied_count")}, "violations": len(violations),
+            **({"cost_usd": meta["cost_usd"]} if meta.get("cost_usd") is not None else {})})
     if not (saved and logged):
         meta["state_warning"] = ("could not write session manifest/ledger under "
                                  f"{ao.ao_home()} (read-only sandbox?); set AO_HOME to a writable folder "
@@ -608,6 +628,16 @@ def run_one(a):
         meta2["model_fallback_from"] = bad
         Path(meta2["run_dir"], "meta.json").write_text(json.dumps(meta2, indent=2), encoding="utf-8")
         return meta2, res2, log2
+    if (meta["failure"] == "model_or_config" and a.agent == "codex" and a._model_auto and not a.model
+            and not getattr(a, "_model_retry", False)):
+        # the default in ~/.codex/config.toml is refused for this account: use one its catalog offers
+        offered = ao.codex_catalog()
+        if offered:
+            a._model_retry, a.model = True, offered[0]
+            meta2, res2, log2 = run_one(a)
+            meta2["model_fallback_from"] = "the default in ~/.codex/config.toml"
+            Path(meta2["run_dir"], "meta.json").write_text(json.dumps(meta2, indent=2), encoding="utf-8")
+            return meta2, res2, log2
     return meta, p["result"], (attempt / "run.log")
 
 
@@ -628,7 +658,7 @@ def cmd_run(a):
     if meta.get("evidence_warnings"):
         print(f"EVIDENCE WARNING: {meta['evidence_warnings']}")
     if meta.get("model_fallback_from"):
-        print(f"NOTE: model {meta['model_fallback_from']} is not available to this account; reran with the CLI default")
+        print(f"NOTE: model {meta['model_fallback_from']} is not available to this account; reran with {meta['model']}")
     if meta.get("advice"):
         print("ADVICE: " + meta["advice"])
     if meta["auto_denied_count"]:
@@ -639,6 +669,13 @@ def cmd_run(a):
         print(log.read_text(encoding="utf-8")[-1500:])
         return 1
     return 3 if meta["violations"] else 0
+
+
+RUN_DEFAULTS = dict(agent=None, brief=None, name=None, out=None, model=None, effort=None, mode=None, cd=None,
+                    may_write=[], add_dir=[], context_file=[], skill=[], worktree=False, search=False, bare=False,
+                    max_budget_usd=None, timeout=900, schema=str(DEFAULT_SCHEMA), resume=None,
+                    task_type=None, risk=None, tier=None, no_ledger=False, allow_outside=False,
+                    allow_spawn=False, allow_tool=[], allow_unknown_resume=False, allow_unchecked_write=False)
 
 
 def _is_independent(task_type):
@@ -668,11 +705,7 @@ def cmd_batch(a):
     print(f"[anatomy] {audit_res['package_count']} packages across {audit_res['wave_count']} wave(s) | size={audit_res['size_tier']} | audit passed")
     print(f"[hardware] {hw['summary']} -> active parallel wip={wip}")
 
-    base = dict(agent=None, brief=None, name=None, out=None, model=None, effort=None, mode=None, cd=None,
-                may_write=[], add_dir=[], context_file=[], skill=[], worktree=False, search=False, bare=False,
-                max_budget_usd=None, timeout=900, schema=str(DEFAULT_SCHEMA), resume=None,
-                task_type=None, risk=None, tier=None, no_ledger=False, allow_outside=False,
-                allow_spawn=False, allow_tool=[], allow_unknown_resume=False, allow_unchecked_write=False)
+    base = RUN_DEFAULTS
 
     meta_by_name = {}
     worst = 0
@@ -863,6 +896,77 @@ def cmd_stats(a):
     return 0
 
 
+def build_report(recs, days=None, project=None):
+    """What the tokens bought. Failed runs count as waste; runs nobody judged are 'unjudged', never 'accepted'."""
+    if days:
+        cut = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - days * 86400))
+        recs = [r for r in recs if str(r.get("t", ""))[:19] >= cut]
+    if project:
+        recs = [r for r in recs if project.lower() in str(r.get("project") or "").lower()]
+    verdicts = {r["run_dir"]: r["verdict"] for r in recs if r.get("type") == "verdict" and r.get("run_dir")}
+
+    def bucket(rows):
+        tok = lambda xs: sum(x.get("tokens_used") or 0 for x in xs)  # noqa: E731
+        bad = [r for r in rows if not r.get("ok")]
+        good = [r for r in rows if verdicts.get(r.get("run_dir")) == "accept"]
+        costs = [r["cost_usd"] for r in rows if r.get("cost_usd") is not None]
+        return {"runs": len(rows), "failed": len(bad), "accepted": len(good),
+                "sent_back": sum(verdicts.get(r.get("run_dir")) not in (None, "accept") for r in rows if r.get("ok")),
+                "unjudged": sum(r.get("run_dir") not in verdicts for r in rows
+                                if r.get("ok") and r.get("task_type") != "consult"),
+                "tokens": tok(rows), "tokens_in_failed": tok(bad), "tokens_unknown": sum(
+                    r.get("tokens_used") is None for r in rows),
+                "tokens_per_accepted": round(tok(rows) / len(good)) if good else None,
+                "hours": round(sum(r.get("duration_s") or 0 for r in rows) / 3600, 1),
+                "cost_usd": round(sum(costs), 2) if costs else None}
+
+    runs = [r for r in recs if r.get("type") == "run"]
+    groups = lambda key: {k: bucket([r for r in runs if str(r.get(key)) == k])  # noqa: E731
+                          for k in sorted({str(r.get(key)) for r in runs})}
+    fails = {}
+    for r in runs:
+        if not r.get("ok"):
+            f = fails.setdefault(str(r.get("failure")), {"runs": 0, "tokens": 0})
+            f["runs"] += 1
+            f["tokens"] += r.get("tokens_used") or 0
+    return {"from": min((r["t"][:10] for r in runs), default=None), "to": max((r["t"][:10] for r in runs), default=None),
+            "total": bucket(runs), "by_agent": groups("agent"), "by_project": groups("project"), "failures": fails}
+
+
+def cmd_report(a):
+    d = build_report(ao.ledger_read(), a.days, a.project)
+    if a.redact:
+        d["by_project"] = {f"project-{i}": v for i, v in enumerate(d["by_project"].values(), 1)}
+    if a.json:
+        print(json.dumps(d, indent=2, ensure_ascii=False))
+        return 0
+    t = d["total"]
+    if not t["runs"]:
+        print("no runs recorded in this period")
+        return 0
+    n = lambda x: "-" if x is None else f"{x:,}"  # noqa: E731
+    pct = lambda x, y: f"{100 * x / y:.0f}%" if y else "-"  # noqa: E731
+    print(f"# Agent spend report, {d['from']} to {d['to']}\n")
+    print(f"- {t['runs']} runs, {n(t['tokens'])} tokens, {t['hours']} agent-hours"
+          + (f", ${t['cost_usd']} where the CLI reports cost" if t["cost_usd"] is not None else ""))
+    print(f"- {t['failed']} failed ({pct(t['failed'], t['runs'])}); they used {n(t['tokens_in_failed'])} tokens "
+          f"({pct(t['tokens_in_failed'], t['tokens'])})")
+    print(f"- {t['accepted']} accepted, {t['sent_back']} sent back, {t['unjudged']} finished but never judged")
+    if t["tokens_unknown"]:
+        print(f"- {t['tokens_unknown']} runs reported no token count, so token totals are a lower bound")
+    head = "| {} | runs | failed | accepted | unjudged | tokens | tokens per accepted |\n|---|--:|--:|--:|--:|--:|--:|"
+    for title, key in (("agent", "by_agent"), ("project", "by_project")):
+        print("\n" + head.format(title))
+        for k, v in d[key].items():
+            print(f"| {k} | {v['runs']} | {v['failed']} | {v['accepted']} | {v['unjudged']} | {n(v['tokens'])} | "
+                  f"{n(v['tokens_per_accepted'])} |")
+    if d["failures"]:
+        print("\n| failure | runs | tokens |\n|---|--:|--:|")
+        for k, v in sorted(d["failures"].items(), key=lambda x: -x[1]["tokens"]):
+            print(f"| {k} | {v['runs']} | {n(v['tokens'])} |")
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -922,11 +1026,17 @@ def main():
     s = sub.add_parser("stats")
     s.add_argument("--project")
     s.add_argument("--task-type")
+    q = sub.add_parser("report", help="what the tokens bought: failures, accepted work, unjudged runs")
+    q.add_argument("--days", type=int)
+    q.add_argument("--project")
+    q.add_argument("--redact", action="store_true", help="replace project paths with project-N")
+    q.add_argument("--json", action="store_true")
     a = p.parse_args()
     if a.cmd == "run":
         a.may_write = [x for grp in a.may_write for x in grp]
     try:
-        sys.exit({"run": cmd_run, "batch": cmd_batch, "verdict": cmd_verdict, "stats": cmd_stats}[a.cmd](a))
+        sys.exit({"run": cmd_run, "batch": cmd_batch, "verdict": cmd_verdict, "stats": cmd_stats,
+                  "report": cmd_report}[a.cmd](a))
     except Usage as e:
         print(f"error: {e}", file=sys.stderr)
         sys.exit(2)

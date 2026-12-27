@@ -49,6 +49,8 @@ TRUSTED_REGISTRIES = [
      "desc": "Verified HuggingFace AI/ML & Hub Agent Skills"},
     {"repo": "obra/superpowers", "tier": "verified_org", "org": "Superpowers", "branch": "main",
      "desc": "High-reputation software engineering & TDD agent skills"},
+    {"repo": "mattpocock/skills", "tier": "verified_org", "org": "Matt Pocock", "branch": "main",
+     "desc": "Small composable engineering skills: debugging, TDD, research, prototyping"},
 ]
 
 TRUSTED_ORGS = {
@@ -63,6 +65,7 @@ TRUSTED_ORGS = {
     "huggingface": "verified_org",
     "modelcontextprotocol": "verified_org",
     "obra": "verified_org",
+    "mattpocock": "verified_org",
     "cloudflare": "verified_org",
     "supabase": "verified_org",
     "stripe": "verified_org",

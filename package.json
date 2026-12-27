@@ -1,7 +1,7 @@
 {
   "name": "agent-orchestration-skill",
-  "version": "1.0.3",
-  "description": "Multi-agent orchestration skill & CLI engine for Claude Code, Codex CLI, and Antigravity (agy) with Orchestration Anatomy, Keyhole Interlocks, Dynamic Model Routing, and Ephemeral Skill Sandbox.",
+  "version": "1.1.0",
+  "description": "Let one AI consult and hand work to the others. Move work between Claude Code, Codex CLI and Antigravity from measured state, and accept results on proof: handoffs, work contracts, checks before and after, receipts.",
   "license": "MIT",
   "author": "haulth",
   "type": "module",
@@ -41,6 +41,9 @@
     "agy",
     "multi-agent",
     "orchestration",
-    "anatomy"
+    "handoff",
+    "verification",
+    "usage-limit",
+    "acceptance-criteria"
   ]
 }
