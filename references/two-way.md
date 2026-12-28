@@ -1,6 +1,6 @@
 # Two-way calling & Stigmergic Collaboration: any agent as manager
 
-The skill is loaded by Claude Code, Codex and Antigravity (`agy`). Any of them can act as the manager, spawn native subagents, or call the other two through `scripts/agent_run.py`.
+The skill is loaded by Claude Code, Codex and Antigravity (`agy`). Any of them can act as the manager (how each one waits and what limits it: `supervision.md`), spawn native subagents, or call the other two through `scripts/agent_run.py`.
 
 ## Two Complementary Modes of Multi-Agent Exchange
 

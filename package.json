@@ -1,6 +1,6 @@
 {
   "name": "agent-orchestration-skill",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Let one AI consult and hand work to the others. Move work between Claude Code, Codex CLI and Antigravity from measured state, and accept results on proof: handoffs, work contracts, checks before and after, receipts.",
   "license": "MIT",
   "author": "haulth",

@@ -1,6 +1,6 @@
 # agent-orchestration
 
-**Let Claude Code, Codex and Antigravity work together, with real context and checked results.**
+**Let Claude Code, Codex and Antigravity work together, with real context and checked results. Any of them can lead.**
 
 ## Install
 
@@ -24,6 +24,7 @@ Needs Node 18+, Python 3.8+ and at least one of the three CLIs, logged in.
 |---|---|
 | **Consult** | Gives each agent a different angle, then continues the same session instead of starting over. A new session without context is refused. |
 | **Delegate** | Runs your checks before and after the work. A check that already passed proves nothing, so the run stops before spending tokens. |
+| **Supervise** | Reports progress, warns when an agent goes quiet, stops one that hangs and recovers what it had. |
 | **Hand off** | Writes one file with your own words, the git state and fresh check results. The last agent's claims are marked unverified. |
 | **Report** | Shows what your agent tokens bought: failures, accepted work and runs nobody judged. |
 
@@ -34,6 +35,8 @@ npm install -g github:haulth/agent-orchestration
 
 ao-skill ask --to codex "Why does login fail?" --context @notes.md --file src/auth.py
 ao-skill ask --to codex "It also fails with a fresh token. Does that change your answer?"
+ao-skill start contract.py run work.json --agent codex   # background job; prints an id
+ao-skill watch JOB
 ao-skill handoff --check "npm test"
 ao-skill report
 ```

@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime
@@ -23,13 +24,57 @@ _lock = threading.Lock()
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
+_HOME = {}
+
+
 def ao_home():
+    """Shared state folder. A manager in a sandbox (Codex) may only write inside its project: use .orch/state there."""
     p = Path(os.environ.get("AO_HOME") or (Path.home() / ".agent-orchestration"))
+    if p in _HOME:
+        return _HOME[p]
+    use = p
     try:
         p.mkdir(parents=True, exist_ok=True)
+        t = p / f".w{os.getpid()}-{threading.get_ident()}"
+        t.write_text("")
+        t.unlink()
     except OSError:
-        pass
-    return p
+        top = Path.cwd()
+        top = next((d for d in (top, *top.parents) if (d / ".git").exists()), top)
+        alt = top / ".orch" / "state"
+        try:
+            alt.mkdir(parents=True, exist_ok=True)
+            (alt.parent / ".gitignore").write_text("*\n")
+            use = alt
+            print(f"note: {p} is not writable from here (sandbox?); keeping state in {alt}", file=sys.stderr)
+        except OSError:
+            pass
+    _HOME[p] = use
+    return use
+
+
+# Which agent is running this script. The innermost one wins, because a child process inherits its parent's variables.
+MANAGER_MARKS = (("codex", ("CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED")),
+                 ("agy", ("ANTIGRAVITY_CONVERSATION_ID",)), ("claude", ("CLAUDECODE",)))
+
+
+def detect_manager():
+    """'codex', 'agy', 'claude', or None for a person or an unknown agent."""
+    if os.environ.get("AO_MANAGER"):
+        return os.environ["AO_MANAGER"]
+    return next((v for v, marks in MANAGER_MARKS if any(os.environ.get(m) for m in marks)), None)
+
+
+def worker_env():
+    """Environment for a worker: one level deeper, without the marks that say who its manager is."""
+    env = {k: v for k, v in os.environ.items() if k not in {m for _, ms in MANAGER_MARKS for m in ms} | {"AO_MANAGER"}}
+    env["AO_DEPTH"] = str(int(os.environ.get("AO_DEPTH", "0") or 0) + 1)
+    return env
+
+
+def guard_worker():
+    if int(os.environ.get("AO_DEPTH", "0") or 0) >= 1:
+        raise SystemExit("error: this process is itself a worker; workers do not start workers")
 
 
 def now():
@@ -562,6 +607,7 @@ def list_installed_skills(include_sandbox=True, project_dir=None):
         (home / ".codex" / "skills", "parent_host"),
         (home / ".codex" / "superpowers" / "skills", "parent_host"),
         (home / ".gemini" / "config" / "skills", "parent_host"),
+        (home / ".gemini" / "antigravity-cli" / "builtin" / "skills", "parent_builtin"),
         (home / ".gemini" / "antigravity" / "builtin" / "skills", "parent_builtin"),
     ]
     for pdir in glob.glob(str(home / ".gemini" / "config" / "plugins" / "*" / "skills")):
@@ -1131,7 +1177,7 @@ def detect_cross_package_conflicts(settled_pkgs, results_by_name, project_dir=No
                 k, raw_v = m.group(1), m.group(2)
                 if k in threshold_only_keys:
                     continue
-                if not (k.isupper() or k in watched_keys):
+                if k not in watched_keys:   # two files may each have their own TIMEOUT; only locked names are shared
                     continue
                 _, clean_v = _normalize_scalar(raw_v)
                 key_sightings.setdefault(k, []).append((pname, clean_v, norm_fp, lno))
@@ -1305,6 +1351,46 @@ def amend_truth_contract(plan_path, amendments, project_dir=None, author_pkg="ma
 
 
 
+def package_contract(p, proj):
+    """The acceptance contract a package names, or {} when it has none or it cannot be read."""
+    ref = p.get("contract")
+    try:
+        c = json.loads((proj / ref).read_text(encoding="utf-8-sig")) if ref else {}
+    except (OSError, ValueError):
+        return {}
+    return c if isinstance(c, dict) else {}
+
+
+def audit_contracts(raw_pkgs, waves, proj):
+    """Problems that would make a package's contract unusable or unfair, found before any tokens are spent."""
+    import contract as ct
+    out = []
+    for raw in raw_pkgs:
+        if not raw.get("contract"):
+            continue
+        name = raw.get("name")
+        try:
+            _, c, project, _ = ct.load(proj / raw["contract"], str(proj))
+            err, ask, _, _ = ct.analyse(c, project)
+        except (SystemExit, Exception) as e:
+            out.append(f"{name}: {e}")
+            continue
+        out += [f"{name}: contract: {x}" for x in err] + [f"{name}: contract: ask the user: {x}" for x in ask]
+        if Path(project).resolve() != proj:
+            out.append(f"{name}: contract belongs to another project ({project})")
+        if raw.get("may_write") and {str(x).replace("\\", "/") for x in raw["may_write"]} != {
+                str(x).replace("\\", "/") for x in c["may_write"]}:
+            out.append(f"{name}: may_write differs between the plan and its contract; keep it only in the contract")
+        if raw.get("worktree"):
+            out.append(f"{name}: contract checks run in the project folder and cannot see a worktree; use one or the other")
+        wave = next((w for w in waves if any(q["name"] == name for q in w)), [])
+        for q in wave:
+            for s in c["protect"]:
+                if q["name"] != name and any(_scope_overlaps(m, str(s)) for m in q.get("may_write", [])):
+                    out.append(f"{name}: `{s}` judges it, but '{q['name']}' may edit it in the same wave")
+    return out
+
+
 def settle_plan(plan, project_dir=None):
     """Settle a work plan into topological parallel waves (inspired by Anatomy's A.settle).
     - Wires top-level `truth_contract` into every package's `context_file` (Truth First).
@@ -1321,6 +1407,12 @@ def settle_plan(plan, project_dir=None):
 
     for i, raw in enumerate(raw_pkgs):
         p = dict(raw)
+        c = package_contract(p, proj)
+        if c:   # the contract is the single source for scope and kind of work
+            p["may_write"] = c.get("may_write") or []
+            p["mode"] = "write" if p["may_write"] else "read"
+            p["task_type"] = p.get("task_type") or c.get("task_type")
+            p["risk"] = p.get("risk") or c.get("risk")
         name = str(p.get("name") or p.get("id") or f"pkg{i + 1}").strip()
         p["name"] = name
         p["group"] = p.get("group") or ("verification" if p.get("task_type") in ("review", "security-review", "critique", "test") else "core")
@@ -1520,7 +1612,9 @@ def audit_plan(plan, project_dir=None):
 
         # 4. Stand-in briefs: verify brief exists and is not hollow
         brief_ref = p.get("brief") or p.get("brief_file")
-        if not brief_ref:
+        if p.get("contract"):
+            pass   # its brief is rendered from the contract
+        elif not brief_ref:
             stand_in_briefs.append(f"{name}: missing 'brief' path")
         else:
             bp = Path(brief_ref) if Path(brief_ref).is_absolute() else (proj / brief_ref)
@@ -1538,6 +1632,8 @@ def audit_plan(plan, project_dir=None):
         for sk in p.get("skill", []):
             if not resolve_skill_info(sk, project_dir=proj):
                 skill_mounts.append(f"{name}: skill '{sk}' not found on parent agent or sandbox")
+
+    stand_in_briefs += audit_contracts(plan.get("packages", []) if isinstance(plan, dict) else plan, waves, proj)
 
     epic_notice = None
     if settled["size_tier"] == "epic" and not (isinstance(plan, dict) and plan.get("epic_approved")):

@@ -4,7 +4,7 @@
 
 ## Talk: a continuing conversation (read-only)
 ```bash
-python <s>/talk.py ask --to codex|agy|claude "message" --context "..."|@file [--thread NAME] [--angle "..."] [--file F] [--with-chat N] [--skill S]
+python <s>/talk.py ask --to codex|agy|claude "message" --context "..."|@file [--thread NAME] [--angle "..."] [--file F] [--with-chat N | --user-said "..."] [--skill S]
 python <s>/talk.py panel "question" --context @file --ask "codex: angle" --ask "agy: angle" [same options]
 python <s>/talk.py ask --to codex "..." --attach <session id>    # continue a session you started in that CLI
 python <s>/talk.py ask --to codex "..." --new                    # start over, carrying the last answer
@@ -12,6 +12,15 @@ python <s>/talk.py list
 ```
 
 `--context` is required when a thread starts and optional afterwards (new information).
+
+## Supervise: background work that reports back
+```bash
+python <s>/supervise.py start talk.py|contract.py|agent_run.py <its arguments>
+python <s>/supervise.py watch JOB [--for 540]    # exit 0 done, 1 failed or lost, 3 quiet: decide, 4 still working
+python <s>/supervise.py stop JOB [--salvage]     # --salvage asks for what it has first
+python <s>/supervise.py list
+```
+`talk.py`, `contract.py run` and `agent_run.py run` also take `--stall SECONDS` (default 600, 0 = never stop an idle run).
 
 ## Contract: requirement to accepted result
 ```bash
@@ -39,7 +48,7 @@ python <s>/agent_run.py verdict <run_dir> accept|revise|escalate|rollback|takeov
 
 ## Routing and discovery (no tokens)
 ```bash
-python <s>/route.py --task-type review --risk high --builder codex --manager claude
+python <s>/route.py --task-type review --risk high --builder codex   # the manager is detected
 python <s>/route.py --task-type design --manager agy --single-host      # or --same-model
 python <s>/route.py --list-models | --list-skills
 python <s>/discover.py [--quick]
@@ -56,12 +65,15 @@ Codex also takes `--search`; Claude takes `--bare` and `--max-budget-usd 0.50`.
 
 ## Several packages
 ```bash
-python <s>/anatomy.py init --goal "..." --invariant "PORT=8080" --pkg "name:mode:depends:may_write:skills:outputs" --out .orch/plan.json
+python <s>/anatomy.py init --goal "..." --invariant "PORT=8080" --pkg "name:mode:depends:may_write:skills:outputs" --out .orch/plan.json [--contracts]
 python <s>/anatomy.py audit .orch/plan.json
 python <s>/agent_run.py batch .orch/plan.json [--wip N] [--auto-amend]   # --audit only checks the plan
 python <s>/anatomy.py amend .orch/plan.json --set "KEY<=250" --reason "..." --evidence "bench.py:42 -> 235ms"
 python <s>/anatomy.py inspect .orch/plan.json
 ```
+`--contracts` writes one contract per package to fill in (`"contract": "path.json"` in the plan). Scope and brief then come
+from the contract. After each wave its checks run; dependents of work that is not accepted are skipped. Fix or decide, then run
+the same batch again: accepted packages are kept, failed ones are retried.
 
 ## Skills a worker needs
 Pass one you already have with `--skill <name>`. If none fits, search, then ask the user before installing:

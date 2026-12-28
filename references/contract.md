@@ -56,7 +56,7 @@ Writing: `may_write` is the document. Mix a `check` for what a command can see (
 | `revise` | A check failed | `run --retry` |
 | `needs_decision` | Checks pass, but a criterion needs judgement, the worker challenged a premise, or its run ended badly | `--approve` or `--resolve-pending` |
 | `rejected` | A protected path or the contract changed, or files were written outside the scope | Inspect the diff; nothing is reverted for you |
-| `worker_failed` | Quota, login or crash | Retry with another agent |
+| `worker_failed` | Quota, login, crash or time limit; says nothing about the work itself | Retry with another agent |
 
 ## Limits
 

@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ao_common as ao  # noqa: E402
+import contract  # noqa: E402
 
 
 def _parse_pkg_spec(spec: str) -> dict:
@@ -146,8 +147,12 @@ def cmd_init(a: argparse.Namespace) -> int:
 
     plan_pkgs = []
     for p in raw_pkgs:
-        brief_abs = orch_dir / f"brief-{p['name']}.md"
-        _scaffold_pkg_brief(brief_abs, a.goal, truth_rel, p, invariants)
+        brief_abs = orch_dir / (f"contract-{p['name']}.json" if a.contracts else f"brief-{p['name']}.md")
+        if not a.contracts:
+            _scaffold_pkg_brief(brief_abs, a.goal, truth_rel, p, invariants)
+        elif not brief_abs.exists():
+            brief_abs.write_text(json.dumps(contract.skeleton(a.goal, may_write=p["may_write"]), indent=2,
+                                            ensure_ascii=False), encoding="utf-8")
         try:
             brief_rel = str(brief_abs.relative_to(proj)).replace("\\", "/")
         except ValueError:
@@ -156,7 +161,7 @@ def cmd_init(a: argparse.Namespace) -> int:
             "name": p["name"],
             "mode": p["mode"],
             "brief_mode": p["brief_mode"],
-            "brief": brief_rel,
+            "contract" if a.contracts else "brief": brief_rel,
             "depends_on": p["depends_on"],
             "may_write": p["may_write"],
             "context_file": [truth_rel],
@@ -194,6 +199,7 @@ def cmd_init(a: argparse.Namespace) -> int:
             "context_file": p["context_file"],
             "skill": p["skill"],
             "outputs": p["outputs"],
+            **({"contract": p["contract"]} if p.get("contract") else {}),
             **({"agent": p["agent"]} if p.get("agent") else {}),
             **({"model": p["model"]} if p.get("model") else {}),
         }
@@ -394,6 +400,8 @@ def main() -> int:
         required=True,
         help="Package spec: name[:brief_mode[:deps_csv[:may_write_csv[:skills_csv[:outputs_csv]]]]]",
     )
+    pi.add_argument("--contracts", action="store_true",
+                    help="give each package an acceptance contract to fill in, instead of a prose brief")
     pi.add_argument(
         "--invariant",
         action="append",

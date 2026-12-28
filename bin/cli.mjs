@@ -217,6 +217,8 @@ Usage:
   npx github:haulth/agent-orchestration ask --to <codex|agy|claude> "message" [--thread NAME] [--file F]
   npx github:haulth/agent-orchestration panel "question" --ask "codex: angle" --ask "agy: angle"
   npx github:haulth/agent-orchestration threads
+  npx github:haulth/agent-orchestration start <talk.py|contract.py|agent_run.py> [args...]
+  npx github:haulth/agent-orchestration <watch|stop> JOB  |  jobs
   npx github:haulth/agent-orchestration handoff [--check "npm test"] [--contract F] [--goal "..."]
   npx github:haulth/agent-orchestration contract <new|check|baseline|brief|run|accept> [args...]
   npx github:haulth/agent-orchestration sandbox <check|search|install|list|remove|purge> [args...]
@@ -242,6 +244,8 @@ if (sub === "-h" || sub === "--help" || sub === "help") {
   forwardPython("route.py", [], rest);
 } else if (["ask", "panel", "threads"].includes(sub)) {
   forwardPython("talk.py", [sub === "threads" ? "list" : sub], rest);
+} else if (["start", "watch", "stop", "jobs"].includes(sub)) {
+  forwardPython("supervise.py", [sub === "jobs" ? "list" : sub], rest);
 } else if (sub === "contract") {
   forwardPython("contract.py", [], rest);
 } else if (sub === "handoff") {

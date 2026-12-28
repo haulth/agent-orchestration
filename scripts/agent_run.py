@@ -35,6 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ao_common as ao  # noqa: E402
+import supervise  # noqa: E402
 from codex_run import (DEFAULT_SCHEMA, PRINT_LIMIT, classify, kill_tree,  # noqa: E402
                        next_attempt_dir, parse_log, validate)
 
@@ -287,7 +288,8 @@ def build_agy(j):
     mins = max(1, math.ceil(a.timeout / 60))
     cmd = ao.resolve_exe("agy") + ["-p", prompt, "--output-format", "json", "--print-timeout", f"{mins}m",
                                    "--mode", "accept-edits" if a.mode == "write" else "plan",
-                                   "--add-dir", str(j.attempt.resolve())]
+                                   "--add-dir", str(j.attempt.resolve()),
+                                   "--log-file", str((j.attempt / "agent.log").resolve())]
     for d in a.add_dir:
         cmd += ["--add-dir", d]
     if j.use_schema:
@@ -339,6 +341,15 @@ def _finish_text(j, response, structured=None):
     return json.dumps(obj, indent=2, ensure_ascii=False), validate(obj, schema), ao.check_evidence_citations(obj)
 
 
+def _agy_conversation(j):
+    """Conversation id from agy's log, for a run that was cut off before it could print one."""
+    try:
+        m = re.search(r"Created conversation ([0-9a-f-]{36})", (j.attempt / "agent.log").read_text("utf-8", "replace"))
+    except OSError:
+        return None
+    return m.group(1) if m else None
+
+
 def parse_agy(j, out, err, code, timed_out):
     data = _decode_stdout(out)
     response = data.get("response") or ""
@@ -349,13 +360,13 @@ def parse_agy(j, out, err, code, timed_out):
         j.result_path.write_text(result, encoding="utf-8")
     return {"result": result, "errors": errors, "evidence_warnings": ev_warn,
             "tokens": (data.get("usage") or {}).get("total_tokens"),
-            "sid": data.get("conversation_id"), "denied": denied,
+            "sid": data.get("conversation_id") or _agy_conversation(j), "denied": denied,
             "failure": classify2(timed_out, code, ok_status, result, errors, denied, err)}
 
 
 def build_claude(j):
     a = j.a
-    cmd = ao.resolve_exe("claude") + ["-p", "--output-format", "json",
+    cmd = ao.resolve_exe("claude") + ["-p", "--output-format", "stream-json", "--verbose",
                                       "--permission-mode", "acceptEdits" if a.mode == "write" else "plan"]
     if a.model:
         cmd += ["--model", a.model]
@@ -383,8 +394,23 @@ def build_claude(j):
     return cmd, brief.encode("utf-8")
 
 
+def _claude_result(out):
+    """Final `result` event of a stream-json run. A killed run has none, but its session id is in the first event."""
+    sid = None
+    for line in reversed(out.splitlines()):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict):
+            if ev.get("type") == "result":
+                return ev
+            sid = ev.get("session_id") or sid
+    return {"session_id": sid, "is_error": True} if sid else _decode_stdout(out)
+
+
 def parse_claude(j, out, err, code, timed_out):
-    data = _decode_stdout(out)
+    data = _claude_result(out)
     response = data.get("result") or ""
     result, errors, ev_warn = _finish_text(j, response, data.get("structured_output"))
     u = data.get("usage") or {}
@@ -435,7 +461,7 @@ def _inject_context_and_skills(brief_bytes, context_files, skills, project):
 def run_one(a):
     """Run one work order; return (meta, result_text, log_path). Raises Usage on caller errors."""
     for attr, default in (("name", None), ("context_file", []), ("skill", []), ("worktree", False),
-                          ("search", False), ("bare", False), ("max_budget_usd", None)):
+                          ("search", False), ("bare", False), ("max_budget_usd", None), ("stall", 600)):
         if not hasattr(a, attr):
             setattr(a, attr, default)
     resolved_skills = []
@@ -448,7 +474,7 @@ def run_one(a):
         resolved_skills.append(sinfo)
         skill_dir = sinfo["dir"]
         skill_dirs.add(skill_dir)
-        if skill_dir not in a.add_dir:
+        if skill_dir not in a.add_dir and not a.resume:
             a.add_dir.append(skill_dir)
     if a.resume:
         man = ao.load_session(a.agent, a.resume)
@@ -468,6 +494,9 @@ def run_one(a):
     project, is_git = resolve_project(a.cd)
     if a.agent not in ADAPTERS:
         raise Usage(f"unknown agent {a.agent}")
+    if os.environ.get("CODEX_SANDBOX_NETWORK_DISABLED"):
+        raise Usage("this Codex sandbox has no network, so another agent cannot be reached. Ask the user to approve running "
+                    "this command outside the sandbox, or to enable sandbox_workspace_write.network_access")
     if not ao.resolve_exe(a.agent):
         raise Usage(f"{a.agent} CLI not found (PATH, or AO_{a.agent.upper()} override)")
     a.mode = a.mode or "read"
@@ -534,29 +563,29 @@ def run_one(a):
     cmd, stdin = ADAPTERS[a.agent][0](j)
 
     before = snapshot(project) if is_git else None
-    env = dict(os.environ, AO_DEPTH=str(int(os.environ.get("AO_DEPTH", "0") or 0) + 1))
+    env = ao.worker_env()
     popen_kw = {"start_new_session": True} if os.name != "nt" else {
         "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-    start, timed_out = time.time(), False
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(project),
-                            env=env, **popen_kw)
-    try:
-        out_b, err_b = proc.communicate(stdin, timeout=a.timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        kill_tree(proc)
-        try:
-            out_b, err_b = proc.communicate(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            out_b, err_b = b"", b"[runner: process tree did not release its pipes after kill]"
-    code = -1 if timed_out else proc.returncode
+    start = time.time()
+
+    def signals():
+        files = [str(attempt / "agent.log")]
+        sid = (a.resume or _agy_conversation(j)) if a.agent == "agy" else None
+        if sid:
+            db = Path.home() / ".gemini" / "antigravity-cli" / "conversations" / f"{sid}.db"
+            files += [str(db), str(db) + "-wal"]
+        return files
+    out_b, err_b, code, reason = supervise.run_process(
+        cmd, stdin, str(project), env, popen_kw, a.timeout, a.stall, attempt,
+        {"agent": a.agent, "name": run_label, "project": str(project)}, signals, kill_tree)
+    timed_out = bool(reason)
     o, e = (out_b or b"").decode("utf-8", "replace"), (err_b or b"").decode("utf-8", "replace")
     duration = round(time.time() - start, 1)
     (attempt / "run.log").write_text(o + "\n--- stderr ---\n" + e, encoding="utf-8")
 
     p = ADAPTERS[a.agent][1](j, o, e, code, timed_out)
+    if reason in ("stalled", "stopped", "salvage"):
+        p["failure"] = "stopped" if reason == "salvage" else reason
 
     # Codex and agy report a running total for the session; charge each run only for its own share.
     total, tokens_note = p["tokens"], "this run"
@@ -577,6 +606,8 @@ def run_one(a):
         # In parallel batch execution, ignore files legitimately owned by another parallel writer's disjoint scope
         changed = [f for f in raw_changed if in_scope(f, own) or not in_scope(f, peer_own)]
         violations = [f for f in changed if not in_scope(f, own)]
+        if a.worktree:   # the edits are in the CLI's own worktree, which this snapshot does not cover
+            git_note = "unverified: the worker edited a separate worktree; read its diff before merging"
     elif is_git:
         git_note = "unverified: git status failed before or after the run (scope unchecked)"
     else:
@@ -586,7 +617,7 @@ def run_one(a):
         "ok": p["failure"] is None, "failure": p["failure"], "schema_errors": p["errors"][:10],
         "evidence_warnings": p.get("evidence_warnings") or [],
         "brief_warnings": brief_warnings,
-        "exit_code": code, "timed_out": timed_out, "duration_s": duration,
+        "exit_code": code, "timed_out": reason == "timeout", "duration_s": duration,
         "tokens_used": p["tokens"], "tokens_note": tokens_note,
         "session_id": p["sid"] or a.resume, "resumed": bool(a.resume),
         "agent": a.agent, "mode": a.mode, "model": a.model or "cli default",
@@ -617,6 +648,10 @@ def run_one(a):
         meta["advice"] = (f"{a.agent} is out of quota/rate-limited: do not retry it; route.py skips it for 1h. "
                           "Use another vendor or wait.")
         (attempt / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    if reason in ("timeout", "stalled", "salvage") and meta["session_id"] and not getattr(a, "_rescue", False):
+        got = _rescue(a, meta)
+        if got:
+            return got
     if (meta["failure"] == "model_or_config" and a._model_auto and a.model
             and not getattr(a, "_model_retry", False)):
         # the auto-picked model is not available to this account: retry once with the CLI's own default
@@ -641,6 +676,35 @@ def run_one(a):
     return meta, p["result"], (attempt / "run.log")
 
 
+def _rescue(a, meta):
+    """A killed run returns nothing, though its session may hold most of the work. Ask once, briefly, for what it has."""
+    b = argparse.Namespace(**vars(a))
+    for k in ("may_write", "add_dir", "context_file", "skill"):
+        setattr(b, k, [])
+    b._rescue, b.resume, b.mode, b.cd, b.worktree = True, meta["session_id"], None, None, False
+    b.no_auto_context, b.no_lint, b.timeout, b.stall, b.out = True, True, 180, 90, str(Path(meta["run_dir"]).parent)
+    bp = Path(meta["run_dir"]) / "rescue.md"
+    bp.write_text("You were stopped before you could answer. Do not start new work or change anything more. Reply now, in the "
+                  "format asked for earlier, with what you have: findings with their evidence, files you already changed, and "
+                  "what is unfinished or unchecked. If the format has a `status`, use `partial`.\n", encoding="utf-8")
+    b.brief = str(bp)
+    try:
+        m, res, log = run_one(b)
+    except Usage:
+        return None
+    if not m["ok"]:
+        meta["advice"] = "stopped, and the session could not hand in partial work; its log is in run_dir"
+        Path(meta["run_dir"], "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        return None
+    m["rescued_from"] = meta["failure"]
+    for k in ("changed", "violations"):
+        m[k] = sorted(set(m[k]) | set(meta[k]))
+    m["scope_ok"] = (not m["violations"]) if m["scope_ok"] is not None else None
+    m["duration_s"] = round(m["duration_s"] + meta["duration_s"], 1)
+    Path(m["run_dir"], "meta.json").write_text(json.dumps(m, indent=2), encoding="utf-8")
+    return m, res, log
+
+
 def guard_depth(allow_spawn):
     if int(os.environ.get("AO_DEPTH", "0") or 0) >= 1 and not allow_spawn:
         raise Usage("AO_DEPTH>=1: this process is itself a worker; workers do not spawn workers "
@@ -659,6 +723,8 @@ def cmd_run(a):
         print(f"EVIDENCE WARNING: {meta['evidence_warnings']}")
     if meta.get("model_fallback_from"):
         print(f"NOTE: model {meta['model_fallback_from']} is not available to this account; reran with {meta['model']}")
+    if meta.get("rescued_from"):
+        print(f"NOTE: partial. The run was cut off ({meta['rescued_from']}) and handed in what it had")
     if meta.get("advice"):
         print("ADVICE: " + meta["advice"])
     if meta["auto_denied_count"]:
@@ -673,7 +739,7 @@ def cmd_run(a):
 
 RUN_DEFAULTS = dict(agent=None, brief=None, name=None, out=None, model=None, effort=None, mode=None, cd=None,
                     may_write=[], add_dir=[], context_file=[], skill=[], worktree=False, search=False, bare=False,
-                    max_budget_usd=None, timeout=900, schema=str(DEFAULT_SCHEMA), resume=None,
+                    max_budget_usd=None, timeout=900, stall=600, schema=str(DEFAULT_SCHEMA), resume=None,
                     task_type=None, risk=None, tier=None, no_ledger=False, allow_outside=False,
                     allow_spawn=False, allow_tool=[], allow_unknown_resume=False, allow_unchecked_write=False)
 
@@ -705,6 +771,7 @@ def cmd_batch(a):
     print(f"[anatomy] {audit_res['package_count']} packages across {audit_res['wave_count']} wave(s) | size={audit_res['size_tier']} | audit passed")
     print(f"[hardware] {hw['summary']} -> active parallel wip={wip}")
 
+    import contract as ct   # imports this module, so not at the top
     base = RUN_DEFAULTS
 
     meta_by_name = {}
@@ -740,10 +807,31 @@ def cmd_batch(a):
             peer_raw = [p for w in writers if w["_name"] != s["_name"] for p in (w.get("may_write") or [])]
             s["_peer_write_scopes"] = norm_scopes(peer_raw, proj_dir) if peer_raw else []
 
+        # Every baseline is taken before any worker of this wave starts, so peers cannot disturb it.
+        held = {}
+        for s, p in zip(specs, w_pkgs):
+            bad = [d for d in s["_depends_on"] if not (meta_by_name.get(d) or {}).get("ok")
+                   or not meta_by_name[d].get("accepted", True)]
+            if bad:
+                held[s["_name"]] = (None, f"SKIPPED (upstream not accepted: {', '.join(bad)})")
+            elif p.get("contract"):
+                try:
+                    s["_contract"], bp, resume, old = ct.begin(proj_dir / p["contract"], str(proj_dir), s["agent"],
+                                                               settled["truth_hash"])
+                except ct.Usage as e:
+                    held[s["_name"]] = (None, str(e))
+                    continue
+                if old:
+                    held[s["_name"]] = ({**old, "accepted": True, "kept": True}, None)
+                    continue
+                s["brief"] = str(bp)
+                if resume:   # the session already has its scope, model and files
+                    s.update(resume=resume, mode=None, cd=None, may_write=[], context_file=[], skill=[], tier=None,
+                             model=ct.last_model(s["_contract"][0]))
+
         def go(s):
-            failed_deps = [dep for dep in s["_depends_on"] if not (meta_by_name.get(dep) or {}).get("ok")]
-            if failed_deps:
-                return s["_name"], None, f"SKIPPED (upstream dependency failed: {', '.join(failed_deps)})"
+            if s["_name"] in held:
+                return (s["_name"], *held[s["_name"]])
             ns = argparse.Namespace(**{k: v for k, v in s.items() if not k.startswith("_") or k == "_peer_write_scopes"})
             try:
                 meta, _, _ = run_one(ns)
@@ -762,12 +850,19 @@ def cmd_batch(a):
                 worst = max(worst, 2 if "SKIPPED" not in err else 1)
                 continue
             meta_by_name[name] = m
+            if m.get("kept"):
+                print(f"{name}: accepted earlier and its checks still pass; not run again")
+                continue
             status = "ok" if m["ok"] else f"FAIL:{m['failure']}"
             viol = f" VIOLATIONS={m['violations']}" if m["violations"] else ""
             viol += f" auto_denied={m['auto_denied_count']}" if m["auto_denied_count"] else ""
             print(f"{name}: {m['agent']} {status} tokens={m['tokens_used']} {m['duration_s']}s "
                   f"changed={len(m['changed'])}{viol} {m['run_dir']}")
             worst = max(worst, 1 if not m["ok"] else (3 if m["violations"] else 0))
+            if s.get("_contract"):
+                rc = ct.finish(*s["_contract"], m, {}, 600)
+                m["accepted"] = rc == 0
+                worst = max(worst, rc)
 
         # --- Wave Keyhole Interlock Gate (before launching next wave) ---
         wave_junc = ao.audit_batch_junctions(w_pkgs, meta_by_name, project_dir=proj_dir, plan=plan)
@@ -999,6 +1094,7 @@ def main():
     r.add_argument("--allow-spawn", action="store_true", help="the brief lets this worker spawn workers")
     r.add_argument("--allow-tool", action="append", default=[], help="claude --allowedTools entry")
     r.add_argument("--timeout", type=int, default=900)
+    r.add_argument("--stall", type=int, default=600, help="stop a run idle for this many seconds; 0 = never")
     r.add_argument("--schema", default=str(DEFAULT_SCHEMA))
     r.add_argument("--resume")
     r.add_argument("--allow-unknown-resume", action="store_true")

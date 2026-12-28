@@ -1,13 +1,13 @@
 ---
 name: agent-orchestration
-version: 1.1.0
+version: 1.1.1
 license: MIT
 description: Talk to and hand work between AI coding agents (Claude Code, Codex CLI, Antigravity/agy, native subagents) and accept it on proof instead of on the agent's word. Use when the user wants one AI to consult, call or combine others ("ask Codex", "get agy's view", "gọi codex/agy"), when delegating or splitting a task, when a request is vague and needs requirements and acceptance criteria before anyone starts, when another model should review or take over, when an agent hit its usage limit or got stuck and the work must continue elsewhere, when running agents in parallel, or when the user asks what their agent tokens bought.
 ---
 
 # Agent Orchestration
 
-You are the manager. You own the goal, the split and the final answer; workers own what you hand them. Three things
+You are the manager, whichever agent you are: Claude Code, Codex, agy or another. You own the goal, the split and the final answer; workers own what you hand them. Three things
 go wrong in practice: the request was never pinned down, the worker's "done" was believed, and the next agent
 inherited a story instead of the facts. This skill covers those three. Use your own judgement for the rest.
 
@@ -60,7 +60,7 @@ enough, and none is fine when you already know. How to choose angles: `reference
 ## 4. Hand over work that changes files
 
 ```bash
-python <s>/route.py --task-type implement --risk med --manager claude     # who should do it (no tokens)
+python <s>/route.py --task-type implement --risk med     # who should do it (no tokens)
 python <s>/contract.py run F --agent codex           # baseline, worker, checks, verdict, receipt
 ```
 
@@ -72,7 +72,22 @@ For loose work without a contract, use `agent_run.py run` and the brief template
 Tell the worker the goal, the limits and what you have verified. Leave the method to it. Label guesses as guesses:
 in real runs, workers spent much of their budget disproving "facts" the manager wrote from memory.
 
-## 5. Accept on proof
+## 5. Stay in charge while it runs
+
+Do not wait blindly, and do not poll either: every check is a full turn of yours. For anything longer than a quick
+question, start it in the background, then sleep on one `watch` that wakes you only when there is news:
+
+```bash
+python <s>/supervise.py start contract.py run F --agent codex    # returns a job id at once
+python <s>/supervise.py watch JOB                                # finished | working | QUIET | LOST
+```
+
+`watch` waits up to 9 minutes inside one call and costs no tokens while it waits. On QUIET, decide: give it more time, `stop JOB --salvage` to keep
+what it has, or give the work to another agent. If you have a native background task with notification, use that instead.
+Idle runs are also stopped after 10 minutes and asked for partial results. Never end your turn with a job still running and
+unmentioned. Details, and notes for each managing agent: `references/supervision.md`.
+
+## 6. Accept on proof
 
 - Rerun the checks yourself; `accept` does. The worker's summary is a lead, not evidence.
 - If a worker disproves your premise with evidence, that is a good result. Change the plan.
@@ -82,7 +97,7 @@ in real runs, workers spent much of their budget disproving "facts" the manager 
   the diff and criteria without the builder's reasoning.
 - Passing checks do not prove the intent was met. Read the diff when it matters.
 
-## 6. Continue someone else's work
+## 7. Continue someone else's work
 
 When an agent ran out of quota, timed out or got stuck:
 
@@ -93,16 +108,17 @@ python <s>/handoff.py --check "npm test" [--contract F]
 It writes one file with the user's own words, the state of the tree and checks run just now. The previous agent's claims
 are labelled unverified. Read the file before giving it to another vendor; secret masking is best effort.
 
-## 7. Borrow a good skill
+## 8. Borrow a good skill
 
 If an installed skill fits the work, lend it with `--skill <name>`: one per worker, as a tool rather than a script to obey.
 The model's judgement and the work order come first. `references/borrowed-skills.md` lists strong public ones by need.
 
-## 8. Parallel work
+## 9. Parallel work
 
 Many readers are fine; keep one writer per file. Parallel writers need disjoint `--may-write` paths or `--worktree`.
 `agent_run.py batch plan.json` runs packages in dependency order. For several packages that share constants or
-interfaces, `anatomy.py` locks those values and catches drift. More than eight packages: propose a smaller slice first.
+interfaces, `anatomy.py` locks those values and catches drift. Give each package a `contract`: it is accepted on its own
+checks before anything that depends on it starts, and running the same batch again keeps accepted work and retries the rest. More than eight packages: propose a smaller slice first.
 
 ## Safety
 
@@ -115,6 +131,7 @@ interfaces, `anatomy.py` locks those values and catches drift. More than eight p
 | Need | File |
 |---|---|
 | All commands and flags | `CATALOG.md` |
+| Watching jobs; managing from Codex, agy or Claude | `references/supervision.md` |
 | Choosing angles; keeping threads cheap | `references/cross-agent-talk.md` |
 | Good public skills, by need | `references/borrowed-skills.md` |
 | Contract fields, examples for code, research and writing | `references/contract.md` |

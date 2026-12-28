@@ -44,18 +44,46 @@ def store(project):
 
 
 def load(project):
-    try:
-        return json.loads(store(project).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    for _ in range(40):
+        try:
+            return json.loads(store(project).read_text(encoding="utf-8"))
+        except PermissionError:   # Windows: another process is replacing it this instant
+            time.sleep(0.05)
+        except (OSError, ValueError):
+            break
+    return {}
 
 
 def save(project, key, rec):
-    d = load(project)
-    d[key] = rec
-    tmp = store(project).with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(d, indent=1, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, store(project))
+    """Two agents may finish at the same moment; the lock keeps one from erasing the other's session."""
+    p = store(project)
+    lock, end = p.with_suffix(".lock"), time.time() + 10
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except OSError:
+            if time.time() > end:   # left behind by a killed process
+                break
+            time.sleep(0.05)
+    try:
+        d = load(project)
+        d[key] = rec
+        tmp = p.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(d, indent=1, ensure_ascii=False), encoding="utf-8")
+        for n in range(40):
+            try:
+                os.replace(tmp, p)
+                break
+            except PermissionError:
+                if n == 39:
+                    raise
+                time.sleep(0.05)
+    finally:
+        try:
+            lock.rmdir()
+        except OSError:
+            pass
 
 
 def file_digests(files, project):
@@ -69,7 +97,10 @@ def file_digests(files, project):
 
 
 def user_words(project, n):
-    found = [s for v in ("claude", "codex") for s in [ho.find_session(project, v)] if s]
+    me = ao.detect_manager()
+    if me not in (None, "claude", "codex"):
+        raise Usage(f"--with-chat cannot read {me}'s conversation log; quote the user with --user-said instead")
+    found = [s for v in ((me,) if me else ("claude", "codex")) for s in [ho.find_session(project, v)] if s]
     if not found:
         raise Usage("--with-chat: no local session log found for this project; paste the request into the message")
     when, vendor, users, _ = max(found, key=lambda s: s[0])
@@ -140,7 +171,8 @@ def prepare(a, project, agent, msg, angle):
         raise Usage(f"thread {key} exists; pick another --thread, or add --new to replace it")
     sid = attach or (None if a.new else old.get("sid"))
     given = file_digests(a.file, project)
-    words = ho.mask(user_words(project, a.with_chat))[0] if a.with_chat else ""
+    words = ho.quote(a.user_said) if a.user_said else user_words(project, a.with_chat) if a.with_chat else ""
+    words = ho.mask(words)[0]
     known = {} if a.new else dict(old.get("files") or {})
     head = ao._git(project, "log", "-1", "--format=%h %s")
     cited, gone = cited_files(a.context + "\n" + msg, project)
@@ -169,7 +201,7 @@ def prepare(a, project, agent, msg, angle):
     bp.write_text(text, encoding="utf-8")
     ns = argparse.Namespace(**{**ar.RUN_DEFAULTS, **{k: [] for k in ("may_write", "add_dir", "context_file", "skill",
                                                                      "allow_tool")}})
-    ns.agent, ns.brief, ns.name, ns.timeout = agent, str(bp), f"talk-{safe}", a.timeout
+    ns.agent, ns.brief, ns.name, ns.timeout, ns.stall = agent, str(bp), f"talk-{safe}", a.timeout, a.stall
     ns.schema, ns.task_type, ns.no_lint = "none", "consult", True
     if sid:
         if (old.get("model") or "cli default") != "cli default" and not attach:
@@ -217,6 +249,8 @@ def finish(project, job, meta, text, err):
     print(f"\n=== {name} | turn {turns} | sent {job['chars']} chars | "
           f"{f'{tok:,}' if tok is not None else 'unknown'} tokens | {meta['duration_s']}s")
     print(text[:SHOW] + (f"\n[cut; full answer in {Path(meta['run_dir']) / 'result.txt'}]" if len(text) > SHOW else ""))
+    if meta.get("rescued_from"):
+        print(f"note: PARTIAL. It was cut off ({meta['rescued_from']}) and handed in what it had. Ask it to finish, or narrow the question")
     if meta.get("model_fallback_from"):
         print(f"note: {meta['model_fallback_from']} is refused for this account; used {meta['model']}")
     gaps = [x.strip(" *-`") for x in text.splitlines() if x.strip(" *-`").startswith("MISSING:")]
@@ -274,6 +308,8 @@ def main():
         s.add_argument("--context", default="", help="text or @file; required when a thread starts")
         s.add_argument("--thread", default="main")
         s.add_argument("--file", action="append", default=[])
+        s.add_argument("--user-said", default="", help="the user's own words, or @file (works from any agent)")
+        s.add_argument("--stall", type=int, default=600)
         s.add_argument("--with-chat", type=int, default=0, metavar="N")
         s.add_argument("--new", action="store_true")
         s.add_argument("--timeout", type=int, default=600)
@@ -296,7 +332,7 @@ def main():
         ar.guard_depth(False)
         if is_git:
             ar.ensure_excluded(project)
-        for k in ("message", "context"):
+        for k in ("message", "context", "user_said"):
             if getattr(a, k).startswith("@"):
                 try:
                     setattr(a, k, Path(getattr(a, k)[1:]).read_text(encoding="utf-8-sig"))

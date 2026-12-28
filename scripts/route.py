@@ -361,7 +361,8 @@ def main():
     p.add_argument("--risk", choices=["low", "med", "high"], default="med")
     p.add_argument("--ambiguity", choices=["low", "high"], default="low")
     p.add_argument("--size", choices=["s", "m", "l"], default="m")
-    p.add_argument("--manager", choices=["claude", "codex", "agy"], default="claude")
+    p.add_argument("--manager", choices=["claude", "codex", "agy"], default=None,
+                   help="who is asking; detected from the environment when omitted")
     p.add_argument("--builder", choices=["claude", "codex", "agy"])
     p.add_argument("--single-host", action="store_true", help="route using only --manager (via clean-context sub-agents and intra-host model families)")
     p.add_argument("--same-model", action="store_true", help="keep ALL sub-agents / reviewers on the exact SAME single model with clean KV-cache (Zero-Prior Briefs)")
@@ -370,6 +371,7 @@ def main():
     p.add_argument("--sensitive", action="store_true", help="security, data or deploy work: forces verify L3")
     p.add_argument("--json", action="store_true")
     a = p.parse_args()
+    a.manager = a.manager or ao.detect_manager() or "claude"
     if a.list_models:
         sys.exit(cmd_list_models(a.json))
     if a.list_skills:

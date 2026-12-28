@@ -35,11 +35,11 @@ MAX_ATTEMPTS = 3
 TODO = "TODO"
 VAGUE = re.compile(r"\b(works?( well)?|good|nice|fast|better|clean|properly|correctly|robust|optimi[sz]ed|"
                    r"user.friendly|tốt|nhanh|đẹp|ổn|tối ưu|hợp lý|mượt)\b", re.I)
-INFRA = {"quota", "auth", "permission", "model_or_config", "process_error", "no_result"}
+INFRA = {"quota", "auth", "permission", "model_or_config", "process_error", "no_result", "timeout", "stalled", "stopped"}
 
 
 # ---------- loading and state ----------
-def load(path):
+def load(path, project=None):
     p = Path(path).resolve()
     try:
         c = json.loads(p.read_text(encoding="utf-8-sig"))
@@ -57,7 +57,7 @@ def load(path):
     for k in ("facts", "assumptions", "questions", "acceptance"):
         if not all(isinstance(x, dict) for x in c[k]):
             raise Usage(f"every item of `{k}` must be an object with a `text` field")
-    project, is_git = ar.resolve_project(c.get("project"))
+    project, is_git = ar.resolve_project(c.get("project") or project)
     return p, c, project, is_git
 
 
@@ -167,19 +167,23 @@ def analyse(c, project):
     return err, ask, warn, advice
 
 
+def skeleton(request, task_type="implement", may_write=()):
+    return {
+        "request": request,
+        "outcome": f"{TODO}: what is true when this is finished",
+        "why": f"{TODO}: the decision or person it serves",
+        "task_type": task_type, "risk": "med", "reversible": True,
+        "facts": [], "assumptions": [], "questions": [], "constraints": [], "out_of_scope": [],
+        "start_from": [], "may_write": list(may_write), "protect": [],
+        "acceptance": [{"id": "AC1", "kind": "change", "text": f"{TODO}: observable result", "check": ""}],
+    }
+
+
 def cmd_new(a):
     out = Path(a.out or f".orch/contracts/{time.strftime('%Y%m%d-%H%M%S')}.json")
     if out.exists():
         raise Usage(f"{out} exists; not overwriting it")
-    c = {
-        "request": a.request,
-        "outcome": f"{TODO}: what is true when this is finished",
-        "why": f"{TODO}: the decision or person it serves",
-        "task_type": a.task_type, "risk": "med", "reversible": True,
-        "facts": [], "assumptions": [], "questions": [], "constraints": [], "out_of_scope": [],
-        "start_from": [], "may_write": [], "protect": [],
-        "acceptance": [{"id": "AC1", "kind": "change", "text": f"{TODO}: observable result", "check": ""}],
-    }
+    c = skeleton(a.request, a.task_type)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(c, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"{out}\nFill it in (field guide: references/contract.md), then: contract.py check {out}")
@@ -364,6 +368,8 @@ def judge(p, c, project, meta, approvals, timeout):
                 pending.append(f"worker challenged a premise: {str(x)[:200]}")
         except (OSError, ValueError):
             pass
+    if meta and meta.get("rescued_from"):
+        pending.append(f"the worker was cut off ({meta['rescued_from']}) and handed in partial work")
     if meta and not meta.get("ok"):
         pending.append(f"worker run failed ({meta.get('failure')})")
 
@@ -382,10 +388,13 @@ def judge(p, c, project, meta, approvals, timeout):
         rows.append(row)
 
     failed = [r["id"] for r in rows if r["status"] == "fail"]
+    crashed = bool(meta) and meta.get("failure") in INFRA
     if blockers:
         status = "rejected"
+    elif crashed and (failed or not any(r["status"] == "pass" for r in rows)):
+        status = "worker_failed"   # nothing here says the work itself is bad
     elif failed:
-        status = "worker_failed" if meta and meta.get("failure") in INFRA else "revise"
+        status = "revise"
     else:
         status = "needs_decision" if pending else "accepted"
     return {"status": status, "criteria": rows, "blockers": blockers, "pending": pending, "failed": failed,
@@ -404,7 +413,7 @@ def finish(p, c, project, meta, approvals, timeout):
     r = {"t": ao.now(), "contract": str(p), "contract_sha256": digest(p), "outcome": c.get("outcome"),
          "commit": ao._git(project, "rev-parse", "HEAD") or None, "attempt": len(attempts) or None,
          **{k: meta.get(k) for k in ("agent", "model", "tokens_used", "cost_usd", "duration_s", "changed",
-                                     "session_id", "run_dir")}, **r}
+                                     "session_id", "run_dir", "failure")}, **r}
     st["last"] = r
     save_state(p, st)
     rp = p.with_suffix(".receipt.json")
@@ -484,42 +493,84 @@ def cmd_accept(a):
     return r
 
 
-def cmd_run(a):
-    ar.guard_depth(False)
-    p, c, project, _ = load(a.contract)
+def work_order(p, c, project, agent, retry, timeout):
+    """Write the brief for the next attempt; returns (brief path, session to resume). (None, None): baseline rejected."""
     require_ready(c, project)
     mode = analyse(c, project)[3]["brief_mode"]
     st = load_state(p)
     last = st.get("last") or {}
-    resume, text = None, None
-    if a.retry:
+    resume = None
+    if retry:
         if last.get("status") not in ("revise", "worker_failed"):
             raise Usage(f"nothing to retry (last status: {last.get('status')})")
         if len(st.get("attempts") or []) >= MAX_ATTEMPTS:
             raise Usage(f"{MAX_ATTEMPTS} attempts used; take over or rethink the contract")
         delta = retry_section(last)
-        if last.get("session_id") and last.get("agent") == a.agent and last["status"] == "revise":
+        if last.get("session_id") and last.get("agent") == agent and (
+                last["status"] == "revise" or last.get("failure") in ("timeout", "stalled", "stopped")):
             resume = last["session_id"]
             text = "## Intent\nFinish the same work order; scope and Definition of Done are unchanged.\n\n" + delta + "\n"
         else:
             text = render(c, mode, delta)
     else:
-        problems = do_baseline(p, c, project, a.check_timeout)
+        problems = do_baseline(p, c, project, timeout)
         if problems:
             for x in problems:
                 print("  fix:  " + x)
             print("BASELINE REJECTED: no tokens spent")
-            return 1
+            return None, None
         text = render(c, mode)
     bp = p.with_suffix(".brief.md")
     bp.write_text(text, encoding="utf-8")
+    return bp, resume
+
+
+def last_model(p):
+    """The model of the last attempt, so a resumed session does not silently change model."""
+    m = (load_state(p).get("last") or {}).get("model")
+    return None if m == "cli default" else m
+
+
+def begin(path, project, agent, truth, timeout=600):
+    """Prepare one package of a batch. Returns (contract tuple, brief, session, meta of an earlier accepted run).
+    Running the same batch again keeps accepted work, retries what failed, and waits where a decision is open."""
+    p, c, project, _ = load(path, project)
+    require_ready(c, project)
+    st = load_state(p)
+    last = st.get("last") or {}
+    same = st.get("contract") == digest(p) and st.get("truth") == truth
+    status = last.get("status") if same else None
+    if status == "accepted":
+        mp = ar.find_meta(last["run_dir"]) if last.get("run_dir") else None
+        intact = all(digest(project / s) == h for s, h in (st.get("protect") or {}).items())
+        if mp and intact and all(run_check(a["check"], project, timeout)["exit"] == 0
+                                 for a in c["acceptance"] if a.get("check")):
+            return (p, c, project), None, None, json.loads(mp.read_text(encoding="utf-8"))
+    if status in ("needs_decision", "rejected"):
+        raise Usage(f"last attempt is `{status}`; settle it first (contract.py accept {p}), or run "
+                    f"contract.py baseline {p} to start over")
+    bp, resume = work_order(p, c, project, agent, status in ("revise", "worker_failed"), timeout)
+    if not bp:
+        raise Usage("its baseline was rejected, no tokens spent")
+    st = load_state(p)
+    st["truth"] = truth
+    save_state(p, st)
+    return (p, c, project), bp, resume, None
+
+
+def cmd_run(a):
+    ar.guard_depth(False)
+    p, c, project, _ = load(a.contract)
+    bp, resume = work_order(p, c, project, a.agent, a.retry, a.check_timeout)
+    if not bp:
+        return 1
     write = bool(c["may_write"])
     ns = argparse.Namespace(**{**ar.RUN_DEFAULTS, "may_write": [], "add_dir": [], "context_file": [], "skill": [],
                                "allow_tool": []})
-    ns.agent, ns.brief, ns.name, ns.timeout = a.agent, str(bp), p.stem, a.timeout
+    ns.agent, ns.brief, ns.name, ns.timeout, ns.stall = a.agent, str(bp), p.stem, a.timeout, a.stall
     ns.task_type, ns.risk = c.get("task_type") or "implement", c.get("risk")
     if resume:
-        ns.resume = resume
+        ns.resume, ns.model = resume, a.model or last_model(p)
     else:
         ns.mode, ns.cd = ("write" if write else "read"), str(project)
         ns.may_write = list(c["may_write"])
@@ -551,6 +602,7 @@ def main():
             s.add_argument("--tier")
             s.add_argument("--skill", action="append", default=[])
             s.add_argument("--timeout", type=int, default=900)
+            s.add_argument("--stall", type=int, default=600)
             s.add_argument("--retry", action="store_true",
                            help="same agent: resume with only the failures; other agent: full handover")
         if name == "accept":
